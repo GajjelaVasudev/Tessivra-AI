@@ -1,0 +1,642 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "@/App";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function mockBaseFetch(docs: Array<Record<string, unknown>> = []) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+    if (url.endsWith("/api/health")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            status: "ok",
+            service: "tessivra-api",
+            version: "0.1.0",
+            timestamp: "2026-12-04T00:00:00.000Z",
+            uptimeSeconds: 1.5,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.endsWith("/api/health/db")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            status: "ok",
+            database: "connected",
+            latencyMs: 2.1,
+            pgvector: { installed: true, version: "0.8.7" },
+            timestamp: "2026-12-04T00:00:00.000Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.endsWith("/api/documents") && (!init?.method || init.method === "GET")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ items: docs }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (url.endsWith("/reparse") && init?.method === "POST") {
+      const updated = { ...docs[0], status: "queued", parseGeneration: 2 };
+      return Promise.resolve(
+        new Response(JSON.stringify({ document: updated }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (url.endsWith("/extract") && init?.method === "POST") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            skipped: false,
+            run: {
+              id: "run-1",
+              documentId: "11111111-1111-4111-8111-111111111111",
+              jobGeneration: 1,
+              aiMode: "mock",
+              modelName: "gemini-2.5-flash",
+              executionStatus: "queued",
+            },
+          }),
+          { status: 202, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/extraction/status")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            config: {
+              mode: "mock",
+              modelName: "gemini-2.5-flash",
+              maxInputTokens: 32000,
+              maxOutputTokens: 4096,
+              apiKeyConfigured: false,
+            },
+            totals: {
+              actualProviderInputTokens: 0,
+              actualProviderOutputTokens: 0,
+              actualProviderTotalTokens: 0,
+              estimatedInputTokens: 120,
+              estimatedOutputTokens: 60,
+              estimatedCostUsd: "0.000186",
+              actualCostUsd: "0.000000",
+              estimatedOnlyCostUsd: "0.000186",
+              requestCount: 1,
+              failedRequestCount: 0,
+            },
+            runs: [
+              {
+                id: "run-1",
+                documentId: "11111111-1111-4111-8111-111111111111",
+                parseAttemptId: "22222222-2222-4222-8222-222222222222",
+                jobGeneration: 1,
+                attemptNumber: 1,
+                executionStatus: "succeeded",
+                aiMode: "mock",
+                isMock: true,
+                modelName: "gemini-2.5-flash",
+                documentCategory: "amendment",
+                documentCategoryLabel: "Amendment",
+                classificationConfidence: 0.91,
+                classificationReasoning:
+                  "Mock deterministic classification: filename references an amendment instrument.",
+                classificationEvidence: [],
+                claimsExtractedCount: 1,
+                claimsFlaggedCount: 1,
+                claimsRejectedCount: 0,
+                errorCode: null,
+                errorCategory: null,
+                errorMessage: null,
+                isPublished: true,
+                startedAt: "2026-12-05T00:00:00.000Z",
+                completedAt: "2026-12-05T00:00:01.000Z",
+                createdAt: "2026-12-05T00:00:00.000Z",
+              },
+            ],
+            usageRecords: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/claims/") && url.endsWith("/approve") && init?.method === "POST") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            claim: {
+              id: "claim-1",
+              documentId: "11111111-1111-4111-8111-111111111111",
+              documentFilename: "refund-policy.pdf",
+              parseAttemptId: "22222222-2222-4222-8222-222222222222",
+              extractionRunId: "run-1",
+              category: "deadline",
+              claimStatement: "Customers may request refunds within 7 days.",
+              subject: "Customers",
+              predicate: "specifies window",
+              objectValue: "within 7 days",
+              conditions: [],
+              confidence: 0.85,
+              reviewStatus: "approved",
+              reviewedBy: "local-reviewer",
+              reviewedAt: "2026-12-05T00:00:00.000Z",
+              isActive: true,
+              createdAt: "2026-12-05T00:00:00.000Z",
+              updatedAt: "2026-12-05T00:00:00.000Z",
+              evidence: [
+                {
+                  id: "ev-1",
+                  claimId: "claim-1",
+                  documentId: "11111111-1111-4111-8111-111111111111",
+                  sectionId: "33333333-3333-4333-8333-333333333333",
+                  sectionHeading: "Refund Eligibility",
+                  sectionPath: ["Refund Eligibility"],
+                  verbatimQuote: "Customers may request refunds within 7 days of purchase.",
+                  quoteHash: "c".repeat(64),
+                  matchType: "exact",
+                  charStart: 0,
+                  charEnd: 56,
+                  pageNo: 1,
+                  anchor: {
+                    kind: "pdf_bbox",
+                    pageNo: 1,
+                    bbox: { l: 72, t: 720, r: 520, b: 680, coordOrigin: "BOTTOMLEFT" },
+                    charspan: [0, 56],
+                    doclingItemRef: "#/texts/0",
+                    sectionPath: ["Refund Eligibility"],
+                  },
+                  createdAt: "2026-12-05T00:00:00.000Z",
+                },
+              ],
+              decisions: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/claims")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "claim-1",
+                documentId: "11111111-1111-4111-8111-111111111111",
+                documentFilename: "refund-policy.pdf",
+                parseAttemptId: "22222222-2222-4222-8222-222222222222",
+                extractionRunId: "run-1",
+                category: "deadline",
+                claimStatement: "Customers may request refunds within 7 days.",
+                subject: "Customers",
+                predicate: "specifies window",
+                objectValue: "within 7 days",
+                conditions: [],
+                applicabilityScope: "Customers",
+                effectiveDate: "17th May, 2021",
+                deadlineOrDuration: "7 days",
+                sourceSection: "Refund Eligibility",
+                sourcePage: 1,
+                amendmentDetails: {
+                  targetInstrument: "Consumer Protection (E-Commerce) Rules, 2020",
+                  amendedProvision: "rule 4",
+                  replacementOrInsertedText: "appoint a nodal officer",
+                  effectiveDate: "17th May, 2021",
+                  sourceReference: "NOTIFICATION (Page 2)",
+                },
+                validationStatus: "flagged",
+                validationIssues: ["INCORRECT_CLASSIFICATION: Sample flag for reviewer"],
+                confidence: 0.85,
+                reviewStatus: "proposed",
+                reviewedBy: null,
+                reviewedAt: null,
+                isActive: true,
+                createdAt: "2026-12-05T00:00:00.000Z",
+                updatedAt: "2026-12-05T00:00:00.000Z",
+                evidence: [
+                  {
+                    id: "ev-1",
+                    claimId: "claim-1",
+                    documentId: "11111111-1111-4111-8111-111111111111",
+                    sectionId: "33333333-3333-4333-8333-333333333333",
+                    sectionHeading: "Refund Eligibility",
+                    sectionPath: ["Refund Eligibility"],
+                    verbatimQuote: "Customers may request refunds within 7 days of purchase.",
+                    quoteHash: "c".repeat(64),
+                    matchType: "exact",
+                    charStart: 0,
+                    charEnd: 56,
+                    pageNo: 1,
+                    anchor: {
+                      kind: "pdf_bbox",
+                      pageNo: 1,
+                      bbox: { l: 72, t: 720, r: 520, b: 680, coordOrigin: "BOTTOMLEFT" },
+                      charspan: [0, 56],
+                      doclingItemRef: "#/texts/0",
+                      sectionPath: ["Refund Eligibility"],
+                    },
+                    createdAt: "2026-12-05T00:00:00.000Z",
+                  },
+                ],
+                decisions: [],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/changes") && (!init?.method || init.method === "GET")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "analysis-1",
+                logicalDocumentId: "logical-1",
+                previousDocumentId: "doc-v1",
+                newDocumentId: "doc-v2",
+                previousDocumentFilename: "refund-policy-v1.pdf",
+                newDocumentFilename: "refund-policy-v2.pdf",
+                previousVersionNumber: 1,
+                newVersionNumber: 2,
+                previousExtractionRunId: "run-v1",
+                newExtractionRunId: "run-v2",
+                analysisGeneration: 1,
+                executionStatus: "succeeded",
+                aiMode: "mock",
+                modelName: "gemini-2.5-flash",
+                changesDetectedCount: 1,
+                findingsCount: 1,
+                errorCode: null,
+                errorCategory: null,
+                errorMessage: null,
+                startedAt: "2026-12-05T00:00:00.000Z",
+                completedAt: "2026-12-05T00:00:02.000Z",
+                createdAt: "2026-12-05T00:00:00.000Z",
+                updatedAt: "2026-12-05T00:00:02.000Z",
+                changes: [
+                  {
+                    id: "chg-1",
+                    analysisId: "analysis-1",
+                    previousDocumentId: "doc-v1",
+                    newDocumentId: "doc-v2",
+                    previousClaimId: "c-v1",
+                    newClaimId: "c-v2",
+                    changeType: "modified",
+                    significance: "high",
+                    affectedConcept: "Refund eligibility window",
+                    changeField: "duration",
+                    previousValue: "7 calendar days",
+                    newValue: "14 calendar days",
+                    direction: "increased",
+                    explanation:
+                      "Refund eligibility window increased from 7 calendar days to 14 calendar days.",
+                    previousEvidence: [
+                      {
+                        sectionId: "s-v1",
+                        sectionHeading: "Refund Eligibility",
+                        sectionPath: ["Refund Eligibility"],
+                        verbatimQuote:
+                          "Customers can request refunds within 7 calendar days of receiving an order.",
+                        pageNo: 1,
+                        anchor: {
+                          kind: "text_offset",
+                          charspan: [0, 74],
+                          sectionPath: ["Refund Eligibility"],
+                        },
+                      },
+                    ],
+                    newEvidence: [
+                      {
+                        sectionId: "s-v2",
+                        sectionHeading: "Refund Eligibility",
+                        sectionPath: ["Refund Eligibility"],
+                        verbatimQuote:
+                          "Customers can request refunds within 14 calendar days of receiving an order.",
+                        pageNo: 1,
+                        anchor: {
+                          kind: "text_offset",
+                          charspan: [0, 75],
+                          sectionPath: ["Refund Eligibility"],
+                        },
+                      },
+                    ],
+                    confidence: 0.95,
+                    createdAt: "2026-12-05T00:00:02.000Z",
+                  },
+                ],
+                findings: [
+                  {
+                    id: "finding-1",
+                    analysisId: "analysis-1",
+                    claimChangeId: "chg-1",
+                    affectedDocumentId: "doc-sop",
+                    affectedDocumentFilename: "support-sop.pdf",
+                    affectedClaimId: "c-sop",
+                    affectedClaimStatement:
+                      "Customer Support agents verify 7 calendar days before refund processing.",
+                    impactClassification: "confirmed_outdated",
+                    affectedTeams: ["Customer Support"],
+                    affectedProcesses: ["refund processing"],
+                    reason:
+                      "Support SOP still instructs agents to enforce the old 7 calendar days rule.",
+                    recommendedAction:
+                      "Update Support SOP to match the 14 calendar days refund policy.",
+                    previousPolicyEvidence: [],
+                    updatedPolicyEvidence: [],
+                    affectedDocumentEvidence: [
+                      {
+                        sectionId: "s-sop",
+                        sectionHeading: "Refund Handling",
+                        sectionPath: ["Refund Handling"],
+                        verbatimQuote:
+                          "Customer Support agents must decline refund requests after 7 calendar days.",
+                        pageNo: 2,
+                        anchor: {
+                          kind: "pdf_bbox",
+                          pageNo: 2,
+                          bbox: { l: 72, t: 700, r: 500, b: 670, coordOrigin: "BOTTOMLEFT" },
+                          charspan: [0, 76],
+                          doclingItemRef: "#/texts/4",
+                          sectionPath: ["Refund Handling"],
+                        },
+                      },
+                    ],
+                    confidence: 0.92,
+                    reviewStatus: "proposed",
+                    reviewedBy: null,
+                    reviewedAt: null,
+                    createdAt: "2026-12-05T00:00:02.000Z",
+                    updatedAt: "2026-12-05T00:00:02.000Z",
+                    decisions: [],
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/impact-findings/finding-1/approve") && init?.method === "POST") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            finding: {
+              id: "finding-1",
+              analysisId: "analysis-1",
+              claimChangeId: "chg-1",
+              affectedDocumentId: "doc-sop",
+              affectedDocumentFilename: "support-sop.pdf",
+              affectedClaimId: "c-sop",
+              affectedClaimStatement:
+                "Customer Support agents verify 7 calendar days before refund processing.",
+              impactClassification: "confirmed_outdated",
+              affectedTeams: ["Customer Support"],
+              affectedProcesses: ["refund processing"],
+              reason: "Support SOP still instructs agents to enforce the old 7 calendar days rule.",
+              recommendedAction: "Update Support SOP to match the 14 calendar days refund policy.",
+              previousPolicyEvidence: [],
+              updatedPolicyEvidence: [],
+              affectedDocumentEvidence: [],
+              confidence: 0.92,
+              reviewStatus: "approved",
+              reviewedBy: "local-reviewer",
+              reviewedAt: "2026-12-05T00:01:00.000Z",
+              createdAt: "2026-12-05T00:00:02.000Z",
+              updatedAt: "2026-12-05T00:01:00.000Z",
+              decisions: [
+                {
+                  id: "dec-1",
+                  previousStatus: "proposed",
+                  newStatus: "approved",
+                  decisionNote: "SOP update scheduled",
+                  reviewerIdentity: "local-reviewer",
+                  createdAt: "2026-12-05T00:01:00.000Z",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/documents/") && init?.method === "DELETE") {
+      return Promise.resolve(
+        new Response(JSON.stringify({ deleted: true, id: "doc-1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (url.includes("/api/documents/")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ document: docs[0] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    return Promise.resolve(new Response("{}", { status: 404 }));
+  });
+}
+
+describe("App navigation, health status, and documents page", () => {
+  it("renders parsed documents, extracted sections with page anchors, re-parse, and deletion", async () => {
+    const sampleDoc = {
+      id: "11111111-1111-4111-8111-111111111111",
+      logicalDocumentId: null,
+      versionNumber: 1,
+      previousVersionId: null,
+      filename: "refund-policy.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 2048,
+      contentHash: "a".repeat(64),
+      status: "parsed",
+      parseGeneration: 1,
+      activeParseAttemptId: "22222222-2222-4222-8222-222222222222",
+      activeExtractionRunId: null,
+      versions: [],
+      latestParseAttempt: {
+        id: "22222222-2222-4222-8222-222222222222",
+        jobGeneration: 1,
+        attemptNumber: 1,
+        executionStatus: "succeeded",
+        parserVersion: "docling-2.156.0",
+        doclingStatus: "success",
+        pageCount: 1,
+        sectionCount: 1,
+        errorCode: null,
+        errorMessage: null,
+        isPublished: true,
+        startedAt: "2026-12-04T09:00:01.000Z",
+        completedAt: "2026-12-04T09:00:02.000Z",
+        createdAt: "2026-12-04T09:00:00.000Z",
+      },
+      publishedParseAttempt: {
+        id: "22222222-2222-4222-8222-222222222222",
+        jobGeneration: 1,
+        attemptNumber: 1,
+        executionStatus: "succeeded",
+        parserVersion: "docling-2.156.0",
+        doclingStatus: "success",
+        pageCount: 1,
+        sectionCount: 1,
+        errorCode: null,
+        errorMessage: null,
+        isPublished: true,
+        startedAt: "2026-12-04T09:00:01.000Z",
+        completedAt: "2026-12-04T09:00:02.000Z",
+        createdAt: "2026-12-04T09:00:00.000Z",
+      },
+      sections: [
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          ordinal: 0,
+          heading: "Refund Eligibility",
+          headingLevel: 1,
+          sectionPath: ["Refund Eligibility"],
+          content: "Customers may request refunds within 7 days of purchase.",
+          contentHash: "b".repeat(64),
+          pageNo: 1,
+          anchor: {
+            kind: "pdf_bbox",
+            pageNo: 1,
+            bbox: { l: 72, t: 720, r: 520, b: 680, coordOrigin: "BOTTOMLEFT" },
+            charspan: [0, 56],
+            doclingItemRef: "#/texts/0",
+            sectionPath: ["Refund Eligibility"],
+          },
+          createdAt: "2026-12-04T09:00:02.000Z",
+        },
+      ],
+      createdAt: "2026-12-04T09:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:02.000Z",
+    };
+
+    mockBaseFetch([sampleDoc]);
+    render(<App />);
+
+    expect(await screen.findByText("refund-policy.pdf")).toBeInTheDocument();
+    expect(screen.getByText("parsed")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("refund-policy.pdf"));
+    expect(await screen.findByText("11111111-1111-4111-8111-111111111111")).toBeInTheDocument();
+    expect(await screen.findByText("Refund Eligibility")).toBeInTheDocument();
+    expect(screen.getByText(/Page 1/i)).toBeInTheDocument();
+    expect(
+      screen.getByText("Customers may request refunds within 7 days of purchase."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Re-parse refund-policy.pdf"));
+    expect(await screen.findByText(/Queued re-parse for/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Delete refund-policy.pdf"));
+    expect(await screen.findByText(/Document removed cleanly/i)).toBeInTheDocument();
+  });
+
+  it("validates unsupported file extension client-side before upload", async () => {
+    mockBaseFetch([]);
+    render(<App />);
+
+    const input = await screen.findByTestId("file-input");
+    const badFile = new File(["binary"], "malware.exe", { type: "application/octet-stream" });
+    fireEvent.change(input, { target: { files: [badFile] } });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Unsupported file type/i);
+  });
+
+  it("displays backend and pgvector health on System Health tab", async () => {
+    mockBaseFetch([]);
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: /System Health/i }));
+
+    expect(await screen.findByText("tessivra-api")).toBeInTheDocument();
+    expect(await screen.findByText(/enabled \(v0\.8\.7\)/i)).toBeInTheDocument();
+  });
+
+  it("renders error alerts on System Health tab when backend endpoints fail", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Network offline"));
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /System Health/i }));
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(2);
+    expect(alerts[0]).toHaveTextContent(/Network offline/i);
+  });
+
+  it("displays Claims Review tab with evidence quotes and supports human approval", async () => {
+    mockBaseFetch([]);
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Claims Review/i }));
+
+    expect(
+      await screen.findByText("Customers may request refunds within 7 days."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Customers may request refunds within 7 days of purchase/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Amendment")).toBeInTheDocument();
+    expect(screen.getByText("Mock Extraction")).toBeInTheDocument();
+    expect(screen.getByText("flagged quality")).toBeInTheDocument();
+    expect(screen.getByText(/Structured Amendment Record/i)).toBeInTheDocument();
+    expect(screen.getByText(/Consumer Protection \(E-Commerce\) Rules, 2020/i)).toBeInTheDocument();
+    expect(screen.getAllByText("proposed").length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(screen.getByLabelText("Approve claim claim-1"));
+    expect(await screen.findByText(/Claim marked as approved/i)).toBeInTheDocument();
+    expect(screen.getAllByText("approved").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("displays Policy Changes tab with v1 -> v2 rule diff, confirmed outdated finding, and human approval workflow", async () => {
+    mockBaseFetch([]);
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Policy Changes/i }));
+
+    expect(
+      await screen.findByText(
+        /Refund eligibility window increased from 7 calendar days to 14 calendar days/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/support-sop\.pdf/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Confirmed Outdated/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Team: Customer Support/i)).toBeInTheDocument();
+
+    const noteInput = screen.getByLabelText("Review note for finding-1");
+    fireEvent.change(noteInput, { target: { value: "SOP update scheduled" } });
+
+    fireEvent.click(screen.getByLabelText("Approve finding finding-1"));
+    expect(await screen.findByText(/Finding marked as approved/i)).toBeInTheDocument();
+    expect(await screen.findByText(/SOP update scheduled/i)).toBeInTheDocument();
+  });
+});
