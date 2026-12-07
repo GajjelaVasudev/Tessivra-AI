@@ -85,6 +85,9 @@ export interface ChangeAnalysisDto {
   aiMode: string;
   modelName: string;
   changesDetectedCount: number | null;
+  unchangedCount: number | null;
+  contradictionsCount: number | null;
+  supersessionsCount: number | null;
   findingsCount: number | null;
   errorCode: string | null;
   errorCategory: string | null;
@@ -175,6 +178,9 @@ export function toChangeAnalysisDto(record: ChangeAnalysisDetailRecord): ChangeA
     aiMode: record.analysis.aiMode,
     modelName: record.analysis.modelName,
     changesDetectedCount: record.analysis.changesDetectedCount,
+    unchangedCount: record.analysis.unchangedCount ?? null,
+    contradictionsCount: record.analysis.contradictionsCount ?? null,
+    supersessionsCount: record.analysis.supersessionsCount ?? null,
     findingsCount: record.analysis.findingsCount,
     errorCode: record.analysis.errorCode,
     errorCategory: record.analysis.errorCategory,

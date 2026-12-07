@@ -187,6 +187,7 @@ export interface ClaimReviewDecisionDto {
 
 export interface ClaimDto {
   id: string;
+  organizationId: string;
   documentId: string;
   documentFilename: string;
   parseAttemptId: string;
@@ -210,6 +211,12 @@ export interface ClaimDto {
   reviewedBy: string | null;
   reviewedAt: string | null;
   isActive: boolean;
+  temporalStatus: string;
+  validFrom: string | null;
+  validUntil: string | null;
+  observedAt: string;
+  supersededAt: string | null;
+  supersededByClaimId: string | null;
   createdAt: string;
   updatedAt: string;
   evidence: ClaimEvidenceDto[];
@@ -383,6 +390,7 @@ function toReviewDecisionDto(row: ClaimReviewDecisionRow): ClaimReviewDecisionDt
 export function toClaimDto(record: ClaimDetailRecord): ClaimDto {
   return {
     id: record.claim.id,
+    organizationId: record.claim.organizationId,
     documentId: record.claim.documentId,
     documentFilename: record.documentFilename,
     parseAttemptId: record.claim.parseAttemptId,
@@ -406,6 +414,12 @@ export function toClaimDto(record: ClaimDetailRecord): ClaimDto {
     reviewedBy: record.claim.reviewedBy,
     reviewedAt: record.claim.reviewedAt ? record.claim.reviewedAt.toISOString() : null,
     isActive: record.claim.isActive,
+    temporalStatus: record.claim.temporalStatus,
+    validFrom: record.claim.validFrom ? record.claim.validFrom.toISOString() : null,
+    validUntil: record.claim.validUntil ? record.claim.validUntil.toISOString() : null,
+    observedAt: record.claim.observedAt.toISOString(),
+    supersededAt: record.claim.supersededAt ? record.claim.supersededAt.toISOString() : null,
+    supersededByClaimId: record.claim.supersededByClaimId,
     createdAt: record.claim.createdAt.toISOString(),
     updatedAt: record.claim.updatedAt.toISOString(),
     evidence: record.evidence.map((item) => ({

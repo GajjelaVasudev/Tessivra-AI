@@ -6,6 +6,7 @@ import { DrizzleChangeAnalysisRepository } from "./db/change-repository.js";
 import { checkDatabaseHealth, createDatabaseClient } from "./db/client.js";
 import { DrizzleDocumentRepository } from "./db/document-repository.js";
 import { DrizzleExtractionRepository } from "./db/extraction-repository.js";
+import { DrizzleKnowledgeRepository } from "./db/knowledge-repository.js";
 import { PolicyChangeDetector } from "./impact/change-detector.js";
 import { PgBossChangeAnalysisQueue } from "./jobs/change-queue.js";
 import { PolicyChangeAnalysisWorker } from "./jobs/change-worker.js";
@@ -13,10 +14,12 @@ import { PgBossExtractQueue } from "./jobs/extract-queue.js";
 import { DocumentExtractionWorker } from "./jobs/extract-worker.js";
 import { PgBossParseQueue } from "./jobs/parse-queue.js";
 import { DocumentParseWorker } from "./jobs/parse-worker.js";
+import { KnowledgeEmbeddingService } from "./knowledge/embedding-service.js";
 import { HttpDoclingClient } from "./parsing/docling-client.js";
 import { ChangeAnalysisService } from "./services/change-service.js";
 import { DocumentService } from "./services/document-service.js";
 import { ExtractionService } from "./services/extraction-service.js";
+import { KnowledgeService } from "./services/knowledge-service.js";
 import { LocalFilesystemStorage } from "./storage/local-storage.js";
 
 async function bootstrap(): Promise<void> {
@@ -25,6 +28,18 @@ async function bootstrap(): Promise<void> {
   const repository = new DrizzleDocumentRepository(db);
   const extractionRepository = new DrizzleExtractionRepository(db);
   const changeRepository = new DrizzleChangeAnalysisRepository(db);
+  const knowledgeRepository = new DrizzleKnowledgeRepository(db, extractionRepository);
+  const embeddingService = new KnowledgeEmbeddingService({
+    mode: env.GEMINI_MODE,
+    apiKey: env.GEMINI_API_KEY,
+    embeddingModel: env.GEMINI_EMBEDDING_MODEL,
+    dimensions: env.GEMINI_EMBEDDING_DIMENSIONS,
+    timeoutMs: env.GEMINI_TIMEOUT_MS,
+  });
+  const knowledgeService = new KnowledgeService({
+    repository: knowledgeRepository,
+    embeddingService,
+  });
   const storage = new LocalFilesystemStorage(env.RESOLVED_UPLOAD_STORAGE_DIR);
 
   const boss = new PgBoss(env.DATABASE_URL);
@@ -66,6 +81,8 @@ async function bootstrap(): Promise<void> {
   const extractWorker = new DocumentExtractionWorker({
     repository: extractionRepository,
     extractor: geminiExtractor,
+    onExtractionPublished: ({ documentId, runId }) =>
+      knowledgeService.syncDocumentKnowledge({ documentId, extractionRunId: runId }),
   });
   await extractWorker.registerWithBoss(boss);
 
@@ -88,6 +105,7 @@ async function bootstrap(): Promise<void> {
   const changeWorker = new PolicyChangeAnalysisWorker({
     repository: changeRepository,
     changeDetector,
+    onAnalysisPublished: (event) => knowledgeRepository.materializeAnalysisKnowledge(event),
   });
   await changeWorker.registerWithBoss(boss);
 
@@ -118,6 +136,7 @@ async function bootstrap(): Promise<void> {
     documentService,
     extractionService,
     changeService,
+    knowledgeService,
   });
 
   const server = app.listen(env.PORT, () => {

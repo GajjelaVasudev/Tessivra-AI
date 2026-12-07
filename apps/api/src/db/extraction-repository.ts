@@ -11,6 +11,7 @@ import type {
   RejectedClaimDiagnostic,
   VerifiedClaimInput,
 } from "../extraction/evidence-validator.js";
+import { deriveClaimTemporalFields } from "../knowledge/temporal.js";
 import { AppError } from "../middleware/error-handler.js";
 import type { AppDatabase } from "./client.js";
 import {
@@ -521,11 +522,18 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
           ),
         );
 
+      const now = new Date();
+
       for (const item of input.verifiedClaims) {
+        const temporal = deriveClaimTemporalFields({
+          effectiveDate: item.effectiveDate,
+          now,
+        });
         const insertedClaims = await tx
           .insert(claims)
           .values({
             documentId: input.documentId,
+            organizationId: doc.organizationId,
             parseAttemptId: run.parseAttemptId,
             extractionRunId: run.id,
             category: item.category,
@@ -547,6 +555,11 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
             // Never automatically approve AI-generated claims
             reviewStatus: "proposed",
             isActive: true,
+            validFrom: temporal.validFrom,
+            validUntil: temporal.validUntil,
+            observedAt: now,
+            supersededAt: temporal.supersededAt,
+            temporalStatus: temporal.temporalStatus,
           })
           .onConflictDoNothing({
             target: [claims.extractionRunId, claims.claimFingerprint],
@@ -591,7 +604,7 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
         }
       }
 
-      const now = new Date();
+      const completedNow = new Date();
 
       if (input.sectionOutcomes && input.sectionOutcomes.length > 0) {
         await tx
@@ -669,7 +682,7 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
           errorCode: null,
           errorCategory: null,
           errorMessage: null,
-          completedAt: now,
+          completedAt: completedNow,
         })
         .where(eq(extractionRuns.id, run.id));
 
@@ -677,7 +690,7 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
         .update(documents)
         .set({
           activeExtractionRunId: run.id,
-          updatedAt: now,
+          updatedAt: completedNow,
         })
         .where(eq(documents.id, doc.id));
 
