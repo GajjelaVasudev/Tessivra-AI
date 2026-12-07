@@ -144,30 +144,64 @@ export interface ClaimChangeItem {
 
 export interface ImpactReviewDecisionItem {
   id: string;
+  organizationId?: string;
+  action?: "approve" | "reject";
   previousStatus: string;
   newStatus: string;
   decisionNote: string | null;
   reviewerIdentity: string;
+  findingVersion?: number;
+  evidenceSnapshot?: {
+    previousPolicyEvidence: EvidenceSnapshotItem[];
+    updatedPolicyEvidence: EvidenceSnapshotItem[];
+    affectedDocumentEvidence: EvidenceSnapshotItem[];
+  } | null;
+  idempotencyKey?: string | null;
   createdAt: string;
+}
+
+export interface ConfidenceFactorsItem {
+  exactClaimSupersession: boolean;
+  directEntityMatches: number;
+  evidenceCompleteness: number;
+  scopeJurisdictionCompatible: boolean;
+  effectiveDateCompatible: boolean;
+  exceptionCompatible: boolean;
+  relationshipDirectness: "direct" | "indirect" | "uncertain";
 }
 
 export interface ImpactFindingItem {
   id: string;
+  organizationId?: string;
   analysisId: string;
   claimChangeId: string;
+  changedClaimId?: string | null;
   affectedDocumentId: string;
   affectedDocumentFilename: string;
   affectedClaimId: string;
   affectedClaimStatement: string | null;
   impactClassification: "confirmed_outdated" | "potentially_affected" | "related_unaffected";
+  impactCategory?: string;
+  relationshipType?: "direct" | "indirect" | "uncertain";
+  relationshipExplanation?: string;
+  previousRuleSummary?: string | null;
+  revisedRuleSummary?: string | null;
   affectedTeams: string[];
   affectedProcesses: string[];
+  matchedEntityIds?: string[];
   reason: string;
   recommendedAction: string;
   previousPolicyEvidence: EvidenceSnapshotItem[];
   updatedPolicyEvidence: EvidenceSnapshotItem[];
   affectedDocumentEvidence: EvidenceSnapshotItem[];
   confidence: number | null;
+  confidenceRationale?: string | null;
+  confidenceFactors?: ConfidenceFactorsItem | null;
+  severity?: "critical" | "high" | "medium" | "low";
+  severityRationale?: string | null;
+  findingVersion?: number;
+  previousFindingId?: string | null;
+  version?: number;
   reviewStatus: "proposed" | "approved" | "rejected";
   reviewedBy: string | null;
   reviewedAt: string | null;
@@ -626,10 +660,51 @@ export async function getChangeAnalysisById(
   return body.analysis;
 }
 
+export async function listImpactFindings(
+  filter?: {
+    organizationId?: string;
+    analysisId?: string;
+    documentId?: string;
+    impactCategory?: string;
+    classification?: string;
+    relationshipType?: "direct" | "indirect" | "uncertain";
+    severity?: "critical" | "high" | "medium" | "low";
+    reviewStatus?: "proposed" | "approved" | "rejected";
+  },
+  signal?: AbortSignal,
+): Promise<{ items: ImpactFindingItem[]; total: number }> {
+  const params = new URLSearchParams();
+  if (filter?.organizationId) params.set("organizationId", filter.organizationId);
+  if (filter?.analysisId) params.set("analysisId", filter.analysisId);
+  if (filter?.documentId) params.set("documentId", filter.documentId);
+  if (filter?.impactCategory) params.set("impactCategory", filter.impactCategory);
+  if (filter?.classification) params.set("classification", filter.classification);
+  if (filter?.relationshipType) params.set("relationshipType", filter.relationshipType);
+  if (filter?.severity) params.set("severity", filter.severity);
+  if (filter?.reviewStatus) params.set("reviewStatus", filter.reviewStatus);
+  const qs = params.toString();
+  const res = await fetch(
+    `${API_BASE}/api/impact-findings${qs ? `?${qs}` : ""}`,
+    signal ? { signal } : undefined,
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to load impact findings (HTTP ${String(res.status)})`,
+    );
+  }
+  return (await res.json()) as { items: ImpactFindingItem[]; total: number };
+}
+
 export async function decideImpactFinding(
   findingId: string,
   decision: "approved" | "rejected",
-  input?: { note?: string; reviewer?: string },
+  input?: {
+    note?: string;
+    reviewer?: string;
+    idempotencyKey?: string;
+    expectedVersion?: number;
+  },
 ): Promise<ImpactFindingItem> {
   const endpoint = decision === "approved" ? "approve" : "reject";
   const res = await fetch(

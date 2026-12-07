@@ -40,6 +40,25 @@ function formatClassificationLabel(classification: string): string {
   return classification;
 }
 
+function severityVariant(severity: string) {
+  if (severity === "critical" || severity === "high") return "destructive" as const;
+  if (severity === "medium") return "warning" as const;
+  return "secondary" as const;
+}
+
+function relationshipVariant(relType: string) {
+  if (relType === "direct") return "default" as const;
+  if (relType === "indirect") return "secondary" as const;
+  return "warning" as const;
+}
+
+function formatRelationshipLabel(relType: string): string {
+  if (relType === "direct") return "Direct Impact";
+  if (relType === "indirect") return "Indirect Impact";
+  if (relType === "uncertain") return "Uncertain Link";
+  return relType;
+}
+
 function reviewVariant(status: string) {
   if (status === "approved") return "success" as const;
   if (status === "rejected") return "destructive" as const;
@@ -90,6 +109,10 @@ export function PolicyChangesPage() {
   const [previousDocId, setPreviousDocId] = useState<string>("");
   const [newDocId, setNewDocId] = useState<string>("");
   const [classificationFilter, setClassificationFilter] = useState<string>("all");
+  const [relationshipFilter, setRelationshipFilter] = useState<string>("all");
+  const [severityFilter, setSeverityFilter] = useState<string>("all");
+  const [documentFilter, setDocumentFilter] = useState<string>("all");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [reviewFilter, setReviewFilter] = useState<string>("all");
   const [reviewerName, setReviewerName] = useState<string>("local-reviewer");
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
@@ -198,21 +221,30 @@ export function PolicyChangesPage() {
     }
   };
 
-  const handleReviewDecision = async (findingId: string, decision: "approved" | "rejected") => {
+  const handleReviewDecision = async (
+    finding: ImpactFindingItem,
+    decision: "approved" | "rejected",
+  ) => {
     setErrorMessage(null);
     setStatusMessage(null);
-    setActingFindingId(findingId);
+    setActingFindingId(finding.id);
     try {
-      const note = decisionNotes[findingId]?.trim();
-      const updated = await decideImpactFinding(findingId, decision, {
+      const note = decisionNotes[finding.id]?.trim();
+      const idempotencyKey =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${finding.id}-${decision}-${String(Date.now())}`;
+      const updated = await decideImpactFinding(finding.id, decision, {
         reviewer: reviewerName.trim() || "local-reviewer",
+        idempotencyKey,
+        ...(finding.version !== undefined ? { expectedVersion: finding.version } : {}),
         ...(note ? { note } : {}),
       });
       setSelectedAnalysis((prev) =>
         prev
           ? {
               ...prev,
-              findings: prev.findings.map((f) => (f.id === findingId ? updated : f)),
+              findings: prev.findings.map((f) => (f.id === finding.id ? updated : f)),
             }
           : null,
       );
@@ -226,10 +258,41 @@ export function PolicyChangesPage() {
     }
   };
 
+  const findingDocuments = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of selectedAnalysis?.findings ?? []) {
+      map.set(f.affectedDocumentId, f.affectedDocumentFilename);
+    }
+    return [...map.entries()].map(([id, filename]) => ({ id, filename }));
+  }, [selectedAnalysis]);
+
+  const findingCategories = useMemo(() => {
+    const cats = new Set<string>();
+    for (const f of selectedAnalysis?.findings ?? []) {
+      if (f.impactCategory) cats.add(f.impactCategory);
+    }
+    return [...cats];
+  }, [selectedAnalysis]);
+
   const filteredFindings = useMemo(() => {
     const items: ImpactFindingItem[] = selectedAnalysis?.findings ?? [];
     return items.filter((f) => {
       if (classificationFilter !== "all" && f.impactClassification !== classificationFilter) {
+        return false;
+      }
+      if (relationshipFilter !== "all" && (f.relationshipType ?? "direct") !== relationshipFilter) {
+        return false;
+      }
+      if (severityFilter !== "all" && (f.severity ?? "medium") !== severityFilter) {
+        return false;
+      }
+      if (documentFilter !== "all" && f.affectedDocumentId !== documentFilter) {
+        return false;
+      }
+      if (
+        categoryFilter !== "all" &&
+        (f.impactCategory ?? "obligation_change") !== categoryFilter
+      ) {
         return false;
       }
       if (reviewFilter !== "all" && f.reviewStatus !== reviewFilter) {
@@ -237,7 +300,15 @@ export function PolicyChangesPage() {
       }
       return true;
     });
-  }, [selectedAnalysis, classificationFilter, reviewFilter]);
+  }, [
+    selectedAnalysis,
+    classificationFilter,
+    relationshipFilter,
+    severityFilter,
+    documentFilter,
+    categoryFilter,
+    reviewFilter,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -564,6 +635,73 @@ export function PolicyChangesPage() {
                 ))}
               </div>
 
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  aria-label="Filter findings by directness"
+                  value={relationshipFilter}
+                  onChange={(event) => {
+                    setRelationshipFilter(event.target.value);
+                  }}
+                  className="rounded-md border border-border bg-background px-2 py-1"
+                >
+                  <option value="all">All Relationships</option>
+                  <option value="direct">Direct Impact</option>
+                  <option value="indirect">Indirect Impact</option>
+                  <option value="uncertain">Uncertain Link</option>
+                </select>
+
+                <select
+                  aria-label="Filter findings by severity"
+                  value={severityFilter}
+                  onChange={(event) => {
+                    setSeverityFilter(event.target.value);
+                  }}
+                  className="rounded-md border border-border bg-background px-2 py-1"
+                >
+                  <option value="all">All Severities</option>
+                  <option value="critical">Critical Severity</option>
+                  <option value="high">High Severity</option>
+                  <option value="medium">Medium Severity</option>
+                  <option value="low">Low Severity</option>
+                </select>
+
+                {findingDocuments.length > 0 && (
+                  <select
+                    aria-label="Filter findings by document"
+                    value={documentFilter}
+                    onChange={(event) => {
+                      setDocumentFilter(event.target.value);
+                    }}
+                    className="rounded-md border border-border bg-background px-2 py-1"
+                  >
+                    <option value="all">All Documents</option>
+                    {findingDocuments.map((doc) => (
+                      <option key={doc.id} value={doc.id}>
+                        {doc.filename}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {findingCategories.length > 0 && (
+                  <select
+                    aria-label="Filter findings by category"
+                    value={categoryFilter}
+                    onChange={(event) => {
+                      setCategoryFilter(event.target.value);
+                    }}
+                    className="rounded-md border border-border bg-background px-2 py-1"
+                  >
+                    <option value="all">All Categories</option>
+                    {findingCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
               {filteredFindings.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   No impact findings match the current filter.
@@ -587,9 +725,25 @@ export function PolicyChangesPage() {
                             >
                               {formatClassificationLabel(finding.impactClassification)}
                             </Badge>
+                            {finding.relationshipType && (
+                              <Badge variant={relationshipVariant(finding.relationshipType)}>
+                                {formatRelationshipLabel(finding.relationshipType)}
+                              </Badge>
+                            )}
+                            {finding.severity && (
+                              <Badge variant={severityVariant(finding.severity)}>
+                                {finding.severity} severity
+                              </Badge>
+                            )}
+                            {finding.impactCategory && (
+                              <Badge variant="secondary">{finding.impactCategory}</Badge>
+                            )}
                             <Badge variant={reviewVariant(finding.reviewStatus)}>
                               {finding.reviewStatus}
                             </Badge>
+                            {finding.findingVersion !== undefined && finding.findingVersion > 1 && (
+                              <Badge variant="secondary">v{String(finding.findingVersion)}</Badge>
+                            )}
                             {finding.confidence !== null && (
                               <span className="font-mono text-muted-foreground">
                                 {String(Math.round(finding.confidence * 100))}% confidence
@@ -612,7 +766,7 @@ export function PolicyChangesPage() {
                             }
                             aria-label={`Approve finding ${finding.id}`}
                             onClick={() => {
-                              void handleReviewDecision(finding.id, "approved");
+                              void handleReviewDecision(finding, "approved");
                             }}
                           >
                             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
@@ -626,7 +780,7 @@ export function PolicyChangesPage() {
                             }
                             aria-label={`Reject finding ${finding.id}`}
                             onClick={() => {
-                              void handleReviewDecision(finding.id, "rejected");
+                              void handleReviewDecision(finding, "rejected");
                             }}
                           >
                             <XCircle className="h-3.5 w-3.5 text-red-600" />
@@ -636,13 +790,50 @@ export function PolicyChangesPage() {
                       </div>
 
                       <p className="text-muted-foreground">{finding.reason}</p>
+                      {finding.relationshipExplanation && (
+                        <p className="text-muted-foreground">
+                          <span className="font-semibold text-foreground">Relevance:</span>{" "}
+                          {finding.relationshipExplanation}
+                        </p>
+                      )}
+                      {(finding.previousRuleSummary || finding.revisedRuleSummary) && (
+                        <div className="grid gap-2 rounded border border-border bg-muted/20 p-2 md:grid-cols-2">
+                          <div>
+                            <span className="font-semibold text-muted-foreground">
+                              Previous Rule:{" "}
+                            </span>
+                            <span>{finding.previousRuleSummary ?? "N/A"}</span>
+                          </div>
+                          <div>
+                            <span className="font-semibold text-muted-foreground">
+                              Revised Rule:{" "}
+                            </span>
+                            <span>{finding.revisedRuleSummary ?? "N/A"}</span>
+                          </div>
+                        </div>
+                      )}
+                      {(finding.confidenceRationale || finding.severityRationale) && (
+                        <div className="space-y-1 rounded border border-border bg-muted/10 p-2 text-[11px] text-muted-foreground">
+                          {finding.confidenceRationale && (
+                            <p>
+                              <span className="font-semibold text-foreground">Confidence:</span>{" "}
+                              {finding.confidenceRationale}
+                            </p>
+                          )}
+                          {finding.severityRationale && (
+                            <p>
+                              <span className="font-semibold text-foreground">Severity:</span>{" "}
+                              {finding.severityRationale}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <p className="rounded bg-muted/40 px-2.5 py-1.5 text-foreground">
                         <span className="font-semibold">Recommended Action:</span>{" "}
                         {finding.recommendedAction}
                       </p>
 
-                      {(finding.affectedTeams.length > 0 ||
-                        finding.affectedProcesses.length > 0) && (
+                      {finding.affectedTeams.length > 0 || finding.affectedProcesses.length > 0 ? (
                         <div className="flex flex-wrap items-center gap-2">
                           {finding.affectedTeams.map((team) => (
                             <Badge key={team} variant="secondary">
@@ -655,17 +846,31 @@ export function PolicyChangesPage() {
                             </Badge>
                           ))}
                         </div>
+                      ) : (
+                        <p className="text-[11px] text-muted-foreground">
+                          Teams / Processes: Unlinked (none established from stored knowledge)
+                        </p>
                       )}
 
                       <div className="space-y-1.5 border-t border-border pt-2.5">
                         <p className="flex items-center gap-1.5 font-semibold uppercase tracking-wide text-muted-foreground">
                           <Quote className="h-3.5 w-3.5" />
-                          Supporting Evidence in {finding.affectedDocumentFilename}
+                          Side-by-Side Source Evidence Comparison
                         </p>
-                        <EvidenceQuoteList
-                          label="Affected Document Evidence"
-                          items={finding.affectedDocumentEvidence}
-                        />
+                        <div className="grid gap-2 md:grid-cols-3">
+                          <EvidenceQuoteList
+                            label="Previous Policy Evidence"
+                            items={finding.previousPolicyEvidence}
+                          />
+                          <EvidenceQuoteList
+                            label="Revised Policy Evidence"
+                            items={finding.updatedPolicyEvidence}
+                          />
+                          <EvidenceQuoteList
+                            label={`Affected: ${finding.affectedDocumentFilename}`}
+                            items={finding.affectedDocumentEvidence}
+                          />
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
@@ -697,7 +902,12 @@ export function PolicyChangesPage() {
                           <ul className="space-y-0.5 text-[11px] text-muted-foreground">
                             {finding.decisions.map((dec) => (
                               <li key={dec.id}>
-                                {dec.previousStatus} &rarr; {dec.newStatus} by{" "}
+                                {dec.action ? `[${dec.action}] ` : ""}
+                                {dec.previousStatus} &rarr; {dec.newStatus}
+                                {dec.findingVersion !== undefined
+                                  ? ` (finding v${String(dec.findingVersion)})`
+                                  : ""}{" "}
+                                by{" "}
                                 <span className="font-medium text-foreground">
                                   {dec.reviewerIdentity}
                                 </span>{" "}

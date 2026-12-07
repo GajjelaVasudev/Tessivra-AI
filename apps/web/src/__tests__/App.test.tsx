@@ -535,6 +535,19 @@ function mockBaseFetch(docs: Array<Record<string, unknown>> = []) {
                     affectedClaimStatement:
                       "Customer Support agents verify 7 calendar days before refund processing.",
                     impactClassification: "confirmed_outdated",
+                    impactCategory: "deadline_shift",
+                    relationshipType: "direct",
+                    relationshipExplanation:
+                      "Direct value match: Support SOP references the superseded 7 calendar days refund period.",
+                    previousRuleSummary: "Refunds requested within 7 calendar days.",
+                    revisedRuleSummary: "Refunds requested within 14 calendar days.",
+                    severity: "high",
+                    severityRationale:
+                      "High consequence severity: customer-facing SOP currently teaches superseded timeframe.",
+                    confidenceRationale:
+                      "Confidence 92% computed from verified evidence and exact claim supersession.",
+                    findingVersion: 1,
+                    version: 1,
                     affectedTeams: ["Customer Support"],
                     affectedProcesses: ["refund processing"],
                     reason:
@@ -592,6 +605,19 @@ function mockBaseFetch(docs: Array<Record<string, unknown>> = []) {
               affectedClaimStatement:
                 "Customer Support agents verify 7 calendar days before refund processing.",
               impactClassification: "confirmed_outdated",
+              impactCategory: "deadline_shift",
+              relationshipType: "direct",
+              relationshipExplanation:
+                "Direct value match: Support SOP references the superseded 7 calendar days refund period.",
+              previousRuleSummary: "Refunds requested within 7 calendar days.",
+              revisedRuleSummary: "Refunds requested within 14 calendar days.",
+              severity: "high",
+              severityRationale:
+                "High consequence severity: customer-facing SOP currently teaches superseded timeframe.",
+              confidenceRationale:
+                "Confidence 92% computed from verified evidence and exact claim supersession.",
+              findingVersion: 1,
+              version: 2,
               affectedTeams: ["Customer Support"],
               affectedProcesses: ["refund processing"],
               reason: "Support SOP still instructs agents to enforce the old 7 calendar days rule.",
@@ -608,10 +634,12 @@ function mockBaseFetch(docs: Array<Record<string, unknown>> = []) {
               decisions: [
                 {
                   id: "dec-1",
+                  action: "approve",
                   previousStatus: "proposed",
                   newStatus: "approved",
                   decisionNote: "SOP update scheduled",
                   reviewerIdentity: "local-reviewer",
+                  findingVersion: 1,
                   createdAt: "2026-12-05T00:01:00.000Z",
                 },
               ],
@@ -813,6 +841,9 @@ describe("App navigation, health status, and documents page", () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText(/support-sop\.pdf/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/Confirmed Outdated/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Direct Impact/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/high severity/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Side-by-Side Source Evidence Comparison/i)).toBeInTheDocument();
     expect(screen.getByText(/Team: Customer Support/i)).toBeInTheDocument();
 
     const noteInput = screen.getByLabelText("Review note for finding-1");
@@ -821,6 +852,19 @@ describe("App navigation, health status, and documents page", () => {
     fireEvent.click(screen.getByLabelText("Approve finding finding-1"));
     expect(await screen.findByText(/Finding marked as approved/i)).toBeInTheDocument();
     expect(await screen.findByText(/SOP update scheduled/i)).toBeInTheDocument();
+    expect(screen.getByText(/\[approve\] proposed/i)).toBeInTheDocument();
+
+    // Filter controls narrow or empty cleanly
+    fireEvent.change(screen.getByLabelText("Filter findings by severity"), {
+      target: { value: "low" },
+    });
+    expect(
+      await screen.findByText(/No impact findings match the current filter/i),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter findings by severity"), {
+      target: { value: "all" },
+    });
+
     expect(screen.getByText(/Unchanged: 2/i)).toBeInTheDocument();
     expect(screen.getByText(/Superseded Claims: 1/i)).toBeInTheDocument();
     expect(screen.getByText(/Contradictions: 1/i)).toBeInTheDocument();

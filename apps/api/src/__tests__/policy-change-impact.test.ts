@@ -12,6 +12,7 @@ import type {
   ChangeAnalysisRepository,
   ClaimAnalysisRunResult,
   ImpactFindingDetailRecord,
+  ImpactFindingsFilter,
   RequestComparisonResult,
 } from "../db/change-repository.js";
 import type {
@@ -29,11 +30,9 @@ import type {
   ClaimCategory,
   ClaimChangeRow,
   ClaimEvidenceRow,
-  ClaimReviewStatus,
   ClaimRow,
   DocumentRow,
   DocumentStatus,
-  ImpactClassification,
   ImpactFindingRow,
   ImpactReviewDecisionRow,
   LogicalDocumentRow,
@@ -429,6 +428,7 @@ class InMemoryChangeRepository implements ChangeAnalysisRepository {
     const now = new Date();
     const row: ChangeAnalysisRow = {
       id: existing?.id ?? crypto.randomUUID(),
+      organizationId: next.organizationId,
       logicalDocumentId: next.logicalDocumentId ?? prev.logicalDocumentId ?? null,
       previousDocumentId: prev.id,
       newDocumentId: next.id,
@@ -577,20 +577,35 @@ class InMemoryChangeRepository implements ChangeAnalysisRepository {
       const id = crypto.randomUUID();
       this.findings.set(id, {
         id,
+        organizationId: row.organizationId,
         analysisId: row.id,
         claimChangeId,
+        changedClaimId: f.changedClaimId,
         affectedDocumentId: f.affectedDocumentId,
         affectedClaimId: f.affectedClaimId,
         impactClassification: f.impactClassification,
+        impactCategory: f.impactCategory,
+        relationshipType: f.relationshipType,
+        relationshipExplanation: f.relationshipExplanation,
+        previousRuleSummary: f.previousRuleSummary,
+        revisedRuleSummary: f.revisedRuleSummary,
         affectedTeams: f.affectedTeams,
         affectedProcesses: f.affectedProcesses,
+        matchedEntityIds: f.matchedEntityIds,
         reason: f.reason,
         recommendedAction: f.recommendedAction,
         previousPolicyEvidence: f.previousPolicyEvidence,
         updatedPolicyEvidence: f.updatedPolicyEvidence,
         affectedDocumentEvidence: f.affectedDocumentEvidence,
         confidence: f.confidence,
+        confidenceRationale: f.confidenceRationale,
+        confidenceFactors: f.confidenceFactors,
+        severity: f.severity,
+        severityRationale: f.severityRationale,
         findingFingerprint: f.findingFingerprint,
+        findingVersion: 1,
+        previousFindingId: null,
+        version: 1,
         reviewStatus: "proposed",
         reviewedBy: null,
         reviewedAt: null,
@@ -689,24 +704,51 @@ class InMemoryChangeRepository implements ChangeAnalysisRepository {
     return Promise.resolve(items);
   }
 
-  getAnalysisById(analysisId: string): Promise<ChangeAnalysisDetailRecord | null> {
+  getAnalysisById(
+    analysisId: string,
+    organizationId?: string,
+  ): Promise<ChangeAnalysisDetailRecord | null> {
     const a = this.analyses.get(analysisId);
-    return Promise.resolve(a ? this.buildDetail(a) : null);
+    if (!a || (organizationId && a.organizationId !== organizationId)) {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve(this.buildDetail(a));
+  }
+
+  private matchesFilter(f: ImpactFindingRow, filter?: ImpactFindingsFilter): boolean {
+    if (filter?.organizationId && f.organizationId !== filter.organizationId) return false;
+    if (filter?.documentId && f.affectedDocumentId !== filter.documentId) return false;
+    if (filter?.impactCategory && f.impactCategory !== filter.impactCategory) return false;
+    if (filter?.classification && f.impactClassification !== filter.classification) return false;
+    if (filter?.relationshipType && f.relationshipType !== filter.relationshipType) return false;
+    if (filter?.severity && f.severity !== filter.severity) return false;
+    if (filter?.reviewStatus && f.reviewStatus !== filter.reviewStatus) return false;
+    return true;
   }
 
   listFindings(
     analysisId: string,
-    filter?: { classification?: ImpactClassification; reviewStatus?: ClaimReviewStatus },
+    filter?: ImpactFindingsFilter,
   ): Promise<ImpactFindingDetailRecord[]> {
     return Promise.resolve(
       [...this.findings.values()]
-        .filter((f) => f.analysisId === analysisId)
-        .filter((f) =>
-          filter?.classification ? f.impactClassification === filter.classification : true,
-        )
-        .filter((f) => (filter?.reviewStatus ? f.reviewStatus === filter.reviewStatus : true))
+        .filter((f) => f.analysisId === analysisId && this.matchesFilter(f, filter))
         .map((f) => this.buildFindingDetail(f)),
     );
+  }
+
+  listAllFindings(
+    filter?: ImpactFindingsFilter & { analysisId?: string; limit?: number; offset?: number },
+  ): Promise<{ items: ImpactFindingDetailRecord[]; total: number }> {
+    const matched = [...this.findings.values()]
+      .filter((f) => (filter?.analysisId ? f.analysisId === filter.analysisId : true))
+      .filter((f) => this.matchesFilter(f, filter));
+    const offset = filter?.offset ?? 0;
+    const limit = filter?.limit ?? 50;
+    return Promise.resolve({
+      items: matched.slice(offset, offset + limit).map((f) => this.buildFindingDetail(f)),
+      total: matched.length,
+    });
   }
 
   decideFindingReview(input: {
@@ -714,35 +756,75 @@ class InMemoryChangeRepository implements ChangeAnalysisRepository {
     newStatus: "approved" | "rejected";
     reviewerIdentity: string;
     decisionNote?: string;
+    idempotencyKey?: string;
+    expectedVersion?: number;
+    organizationId?: string;
   }): Promise<ImpactFindingDetailRecord | null> {
     const finding = this.findings.get(input.findingId);
-    if (!finding) return Promise.resolve(null);
+    if (!finding || (input.organizationId && finding.organizationId !== input.organizationId)) {
+      return Promise.resolve(null);
+    }
+    const hist = this.decisions.get(finding.id) ?? [];
+    if (input.idempotencyKey && hist.some((d) => d.idempotencyKey === input.idempotencyKey)) {
+      return Promise.resolve(this.buildFindingDetail(finding));
+    }
+    if (input.expectedVersion !== undefined && finding.version !== input.expectedVersion) {
+      return Promise.reject(
+        new AppError(
+          409,
+          "FINDING_VERSION_CONFLICT",
+          "Impact finding was modified concurrently by another review; reload and retry.",
+        ),
+      );
+    }
+    if (finding.reviewStatus === input.newStatus) {
+      return Promise.reject(
+        new AppError(
+          409,
+          "DUPLICATE_REVIEW_DECISION",
+          `Impact finding is already ${finding.reviewStatus}.`,
+        ),
+      );
+    }
     const now = new Date();
     const updated: ImpactFindingRow = {
       ...finding,
       reviewStatus: input.newStatus,
       reviewedBy: input.reviewerIdentity,
       reviewedAt: now,
+      version: finding.version + 1,
       updatedAt: now,
     };
     this.findings.set(finding.id, updated);
-    const hist = this.decisions.get(finding.id) ?? [];
     hist.push({
       id: crypto.randomUUID(),
+      organizationId: finding.organizationId,
       analysisId: finding.analysisId,
       findingId: finding.id,
+      action: input.newStatus === "approved" ? "approve" : "reject",
       previousStatus: finding.reviewStatus,
       newStatus: input.newStatus,
       decisionNote: input.decisionNote ?? null,
       reviewerIdentity: input.reviewerIdentity,
+      findingVersion: finding.findingVersion,
+      evidenceSnapshot: {
+        previousPolicyEvidence: finding.previousPolicyEvidence,
+        updatedPolicyEvidence: finding.updatedPolicyEvidence,
+        affectedDocumentEvidence: finding.affectedDocumentEvidence,
+      },
+      idempotencyKey: input.idempotencyKey ?? null,
       createdAt: now,
     });
     this.decisions.set(finding.id, hist);
     return Promise.resolve(this.buildFindingDetail(updated));
   }
 
-  getFindingDecisions(findingId: string): Promise<ImpactReviewDecisionRow[] | null> {
-    if (!this.findings.has(findingId)) return Promise.resolve(null);
+  getFindingDecisions(
+    findingId: string,
+    organizationId?: string,
+  ): Promise<ImpactReviewDecisionRow[] | null> {
+    const f = this.findings.get(findingId);
+    if (!f || (organizationId && f.organizationId !== organizationId)) return Promise.resolve(null);
     return Promise.resolve(this.decisions.get(findingId) ?? []);
   }
 
@@ -1458,5 +1540,403 @@ describe("Policy change detection, organizational impact, versioning & review AP
     });
 
     expect(repo.analyses.get(req.analysis.id)?.executionStatus).toBe("failed");
+  });
+
+  it("Sprint 2: traces KB relationships, guards scope/jurisdiction/date/exceptions, separates confidence and severity, and enforces review concurrency & idempotency", async () => {
+    const now = new Date();
+    const docV1 = makeDoc({ id: crypto.randomUUID(), filename: "refund-policy-v1.pdf" });
+    const docV2 = makeDoc({
+      id: crypto.randomUUID(),
+      filename: "refund-policy-v2.pdf",
+      versionNumber: 2,
+      previousVersionId: docV1.id,
+    });
+    const sopDoc = makeDoc({ id: crypto.randomUUID(), filename: "support-sop.pdf" });
+    const faqDoc = makeDoc({ id: crypto.randomUUID(), filename: "customer-faq.pdf" });
+    const tplDoc = makeDoc({ id: crypto.randomUUID(), filename: "support-template.pdf" });
+    const indirectDoc = makeDoc({ id: crypto.randomUUID(), filename: "escalation-playbook.pdf" });
+    const euDoc = makeDoc({ id: crypto.randomUUID(), filename: "eu-gdpr-refund-addendum.pdf" });
+    const exceptionDoc = makeDoc({
+      id: crypto.randomUUID(),
+      filename: "defective-goods-exception.pdf",
+    });
+    const travelDoc = makeDoc({ id: crypto.randomUUID(), filename: "travel-expense.pdf" });
+    const ungroundedDoc = makeDoc({ id: crypto.randomUUID(), filename: "ungrounded-notes.pdf" });
+    const alignedDoc = makeDoc({ id: crypto.randomUUID(), filename: "billing-aligned-guide.pdf" });
+    const futureDoc = makeDoc({ id: crypto.randomUUID(), filename: "legacy-2020-archive.pdf" });
+
+    const prevClaim = makeClaimDetail({
+      documentId: docV1.id,
+      documentFilename: docV1.filename,
+      statement:
+        "United States retail customers may request refunds within 7 calendar days of delivery.",
+      category: "deadline",
+    });
+    prevClaim.claim.validFrom = new Date("2025-01-01T00:00:00Z");
+
+    const newClaim = makeClaimDetail({
+      documentId: docV2.id,
+      documentFilename: docV2.filename,
+      statement:
+        "United States retail customers may request refunds within 14 calendar days of delivery.",
+      category: "deadline",
+    });
+    newClaim.claim.validFrom = new Date("2026-01-01T00:00:00Z");
+
+    const detector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "",
+      modelName: "gemini-2.5-flash",
+      timeoutMs: 5000,
+      maxOutputTokens: 2048,
+    });
+    const detected = await detector.detectChanges({
+      previousClaims: [prevClaim],
+      newClaims: [newClaim],
+    });
+    expect(detected.changes).toHaveLength(1);
+
+    const sopClaim = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      statement:
+        "Agents must decline refund requests after 7 calendar days during refund processing.",
+      category: "procedure",
+    });
+    const faqClaim = makeClaimDetail({
+      documentId: faqDoc.id,
+      documentFilename: faqDoc.filename,
+      statement: "Customers can return items for a refund within 7 calendar days.",
+      category: "policy",
+    });
+    const tplClaim = makeClaimDetail({
+      documentId: tplDoc.id,
+      documentFilename: tplDoc.filename,
+      statement: "Reply template confirms refund window is capped at 7 calendar days.",
+      category: "policy",
+    });
+    const indirectClaim = makeClaimDetail({
+      documentId: indirectDoc.id,
+      documentFilename: indirectDoc.filename,
+      statement: "Escalation desk logs supervisor approvals on complex disputes.",
+      category: "procedure",
+    });
+    const euClaim = makeClaimDetail({
+      documentId: euDoc.id,
+      documentFilename: euDoc.filename,
+      statement: "European Union GDPR retail customers receive refunds within 7 calendar days.",
+      category: "deadline",
+    });
+    const exceptionClaim = makeClaimDetail({
+      documentId: exceptionDoc.id,
+      documentFilename: exceptionDoc.filename,
+      statement: "Except when an item arrives damaged on arrival, no refund fee applies.",
+      category: "condition_exception",
+    });
+    const travelClaim = makeClaimDetail({
+      documentId: travelDoc.id,
+      documentFilename: travelDoc.filename,
+      statement: "Employees submit travel expense receipts within 7 calendar days.",
+      category: "deadline",
+    });
+    const ungroundedClaim = makeClaimDetail({
+      documentId: ungroundedDoc.id,
+      documentFilename: ungroundedDoc.filename,
+      statement: "Unverified rumor about 7 calendar days refund rule.",
+      withEvidence: false,
+    });
+    const alignedClaim = makeClaimDetail({
+      documentId: alignedDoc.id,
+      documentFilename: alignedDoc.filename,
+      statement: "Customers are eligible for refunds within 14 calendar days.",
+      category: "policy",
+    });
+    const oldArchivedClaim = makeClaimDetail({
+      documentId: futureDoc.id,
+      documentFilename: futureDoc.filename,
+      statement: "Legacy refund rule allowed 7 calendar days during 2020 transition.",
+      category: "deadline",
+    });
+    oldArchivedClaim.claim.validFrom = new Date("2020-01-01T00:00:00Z");
+    oldArchivedClaim.claim.validUntil = new Date("2020-12-31T00:00:00Z");
+
+    const sharedProcessEntId = crypto.randomUUID();
+    const unlinkedCheck = analyzeOrganizationalImpact({
+      changes: detected.changes,
+      previousClaims: [prevClaim],
+      newClaims: [newClaim],
+      candidateDocuments: [
+        {
+          document: faqDoc,
+          claims: [
+            makeClaimDetail({
+              documentId: faqDoc.id,
+              documentFilename: faqDoc.filename,
+              statement: "Refunds must be requested within 7 calendar days.",
+            }),
+          ],
+        },
+      ],
+    });
+    expect(unlinkedCheck[0]?.affectedTeams).toEqual([]);
+    expect(unlinkedCheck[0]?.affectedProcesses).toEqual([]);
+
+    const findings = analyzeOrganizationalImpact({
+      changes: detected.changes,
+      previousClaims: [prevClaim],
+      newClaims: [newClaim],
+      candidateDocuments: [
+        { document: sopDoc, claims: [sopClaim] },
+        { document: faqDoc, claims: [faqClaim] },
+        { document: tplDoc, claims: [tplClaim] },
+        { document: indirectDoc, claims: [indirectClaim] },
+        { document: euDoc, claims: [euClaim] },
+        { document: exceptionDoc, claims: [exceptionClaim] },
+        { document: travelDoc, claims: [travelClaim] },
+        { document: ungroundedDoc, claims: [ungroundedClaim] },
+        { document: alignedDoc, claims: [alignedClaim] },
+        { document: futureDoc, claims: [oldArchivedClaim] },
+      ],
+      knowledgeGraph: {
+        entities: [
+          {
+            id: sharedProcessEntId,
+            organizationId: "default",
+            entityType: "process",
+            canonicalName: "Dispute Escalation",
+            normalizedName: "dispute escalation",
+            description: null,
+            sourceDocumentId: sopDoc.id,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        relationships: [
+          {
+            id: crypto.randomUUID(),
+            organizationId: "default",
+            relationType: "affects_process",
+            sourceEntityId: null,
+            targetEntityId: sharedProcessEntId,
+            sourceClaimId: newClaim.claim.id,
+            targetClaimId: null,
+            sourceDocumentId: docV2.id,
+            targetDocumentId: null,
+            evidenceId: null,
+            status: "confirmed",
+            confidence: 0.9,
+            rationale: null,
+            documentId: docV2.id,
+            documentVersionNumber: 2,
+            extractionRunId: null,
+            changeAnalysisId: null,
+            sectionId: null,
+            pageNo: 1,
+            verbatimQuote: null,
+            charStart: null,
+            charEnd: null,
+            anchor: null,
+            relationshipFingerprint: "a".repeat(64),
+            validFrom: null,
+            validUntil: null,
+            observedAt: now,
+            supersededAt: null,
+            reviewedBy: null,
+            reviewedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: crypto.randomUUID(),
+            organizationId: "default",
+            relationType: "affects_process",
+            sourceEntityId: null,
+            targetEntityId: sharedProcessEntId,
+            sourceClaimId: indirectClaim.claim.id,
+            targetClaimId: null,
+            sourceDocumentId: indirectDoc.id,
+            targetDocumentId: null,
+            evidenceId: null,
+            status: "confirmed",
+            confidence: 0.9,
+            rationale: null,
+            documentId: indirectDoc.id,
+            documentVersionNumber: 1,
+            extractionRunId: null,
+            changeAnalysisId: null,
+            sectionId: null,
+            pageNo: 1,
+            verbatimQuote: null,
+            charStart: null,
+            charEnd: null,
+            anchor: null,
+            relationshipFingerprint: "b".repeat(64),
+            validFrom: null,
+            validUntil: null,
+            observedAt: now,
+            supersededAt: null,
+            reviewedBy: null,
+            reviewedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      },
+    });
+
+    // Directly affected SOP, FAQ, Template present; Indirect KB-linked doc present; EU GDPR / Travel / Archived / Ungrounded excluded!
+    expect(findings.find((f) => f.affectedDocumentId === sopDoc.id)?.relationshipType).toBe(
+      "direct",
+    );
+    expect(findings.find((f) => f.affectedDocumentId === faqDoc.id)?.impactClassification).toBe(
+      "confirmed_outdated",
+    );
+    expect(findings.find((f) => f.affectedDocumentId === tplDoc.id)?.impactClassification).toBe(
+      "confirmed_outdated",
+    );
+    const indirectFinding = findings.find((f) => f.affectedDocumentId === indirectDoc.id);
+    expect(indirectFinding?.relationshipType).toBe("indirect");
+    expect(indirectFinding?.affectedProcesses).toContain("Dispute Escalation");
+
+    const alignedFinding = findings.find((f) => f.affectedDocumentId === alignedDoc.id);
+    expect(alignedFinding?.impactClassification).toBe("related_unaffected");
+    // Independent confidence vs severity: aligned doc has high confidence (~0.85+), low consequence severity!
+    expect(alignedFinding?.confidence).toBeGreaterThanOrEqual(0.8);
+    expect(alignedFinding?.severity).toBe("low");
+
+    expect(findings.find((f) => f.affectedDocumentId === euDoc.id)).toBeUndefined();
+    expect(findings.find((f) => f.affectedDocumentId === travelDoc.id)).toBeUndefined();
+    expect(findings.find((f) => f.affectedDocumentId === ungroundedDoc.id)).toBeUndefined();
+    expect(findings.find((f) => f.affectedDocumentId === futureDoc.id)).toBeUndefined();
+    const exceptionFinding = findings.find((f) => f.affectedDocumentId === exceptionDoc.id);
+    expect(exceptionFinding?.impactClassification).toBe("potentially_affected");
+    expect(exceptionFinding?.relationshipType).toBe("uncertain");
+    expect(exceptionFinding?.confidenceFactors.exceptionCompatible).toBe(false);
+    expect(exceptionFinding?.confidence).toBeLessThan(0.5);
+    expect(exceptionFinding?.severity).toBe("high");
+
+    // Test human review concurrency, idempotencyKey, invalid transition, and HTTP /api/impact-findings filters
+    const memRepo = new InMemoryChangeRepository();
+    memRepo.docs.set(docV1.id, docV1);
+    memRepo.docs.set(docV2.id, docV2);
+    memRepo.docs.set(sopDoc.id, sopDoc);
+    memRepo.claimsByDoc.set(docV1.id, [prevClaim]);
+    memRepo.claimsByDoc.set(docV2.id, [newClaim]);
+    memRepo.claimsByDoc.set(sopDoc.id, [sopClaim]);
+
+    const analysisReq = await memRepo.requestComparison({
+      previousDocumentId: docV1.id,
+      newDocumentId: docV2.id,
+      aiMode: "mock",
+      modelName: "gemini-2.5-flash",
+      force: false,
+    });
+    await memRepo.claimAnalysisRun({
+      analysisId: analysisReq.analysis.id,
+      analysisGeneration: 1,
+      pgBossJobId: "job-s2",
+    });
+    const sopOnlyFindings = analyzeOrganizationalImpact({
+      changes: detected.changes,
+      previousClaims: [prevClaim],
+      newClaims: [newClaim],
+      candidateDocuments: [{ document: sopDoc, claims: [sopClaim] }],
+    });
+    await memRepo.completeAnalysisSuccess({
+      analysisId: analysisReq.analysis.id,
+      analysisGeneration: 1,
+      changes: detected.changes,
+      findings: sopOnlyFindings,
+      usageRecords: [],
+    });
+
+    const service = new ChangeAnalysisService({
+      repository: memRepo,
+      changeQueue: { enqueue: () => Promise.resolve("job-q") },
+      aiMode: "mock",
+      modelName: "gemini-2.5-flash",
+    });
+    const app = createApp({
+      env: { CORS_ORIGIN: "http://localhost:5173" },
+      checkDatabase: () =>
+        Promise.resolve({
+          connected: true,
+          latencyMs: 1,
+          pgvector: { installed: true, version: "0.8.0" },
+        }),
+      changeService: service,
+    });
+
+    const listAll = await request(app).get(
+      "/api/impact-findings?severity=high&relationshipType=direct",
+    );
+    expect(listAll.status).toBe(200);
+    const listBody = listAll.body as {
+      items: Array<{ id: string; version: number }>;
+      total: number;
+    };
+    expect(listBody.total).toBe(1);
+    const targetFinding = listBody.items[0];
+    if (!targetFinding) throw new Error("Expected targetFinding");
+
+    const badFilter = await request(app).get("/api/impact-findings?severity=invalid_sev");
+    expect(badFilter.status).toBe(400);
+
+    const otherOrg = await request(app).get("/api/impact-findings?organizationId=other-tenant");
+    expect(otherOrg.status).toBe(200);
+    expect((otherOrg.body as { total: number }).total).toBe(0);
+
+    // Approve with idempotencyKey + expectedVersion
+    const idemKey = "review-op-1";
+    const approve1 = await request(app)
+      .post(`/api/impact-findings/${targetFinding.id}/approve`)
+      .send({
+        reviewer: "alice",
+        note: "Verified SOP rule",
+        idempotencyKey: idemKey,
+        expectedVersion: 1,
+      });
+    expect(approve1.status).toBe(200);
+    expect(
+      (approve1.body as { finding: { version: number; reviewStatus: string } }).finding.version,
+    ).toBe(2);
+
+    // Retry with same idempotencyKey -> returns 200 without duplicating decision!
+    const approveReplay = await request(app)
+      .post(`/api/impact-findings/${targetFinding.id}/approve`)
+      .send({
+        reviewer: "alice",
+        note: "Verified SOP rule",
+        idempotencyKey: idemKey,
+        expectedVersion: 1,
+      });
+    expect(approveReplay.status).toBe(200);
+    const decsAfterReplay = await request(app).get(
+      `/api/impact-findings/${targetFinding.id}/decisions`,
+    );
+    expect((decsAfterReplay.body as { items: unknown[] }).items).toHaveLength(1);
+
+    // Concurrent stale expectedVersion=1 with new key -> 409 conflict
+    const conflictReq = await request(app)
+      .post(`/api/impact-findings/${targetFinding.id}/reject`)
+      .send({ reviewer: "bob", idempotencyKey: "review-op-2", expectedVersion: 1 });
+    expect(conflictReq.status).toBe(409);
+
+    // Duplicate same-state transition without idempotencyKey -> 409
+    const dupStateReq = await request(app)
+      .post(`/api/impact-findings/${targetFinding.id}/approve`)
+      .send({ reviewer: "bob" });
+    expect(dupStateReq.status).toBe(409);
+
+    // Explicit switch approved -> rejected preserves audit history cleanly
+    const rejectSwitch = await request(app)
+      .post(`/api/impact-findings/${targetFinding.id}/reject`)
+      .send({ reviewer: "bob", note: "Re-evaluated after legal note", expectedVersion: 2 });
+    expect(rejectSwitch.status).toBe(200);
+    const decsFinal = await request(app).get(`/api/impact-findings/${targetFinding.id}/decisions`);
+    expect((decsFinal.body as { items: Array<{ action: string }> }).items).toHaveLength(2);
+    expect(
+      (decsFinal.body as { items: Array<{ action: string }> }).items.map((d) => d.action),
+    ).toEqual(["approve", "reject"]);
   });
 });

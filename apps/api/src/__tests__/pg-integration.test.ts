@@ -950,7 +950,9 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
       knowledgeService,
     });
 
-    const entitiesRes = await request(app).get("/api/knowledge/entities?limit=50");
+    const entitiesRes = await request(app).get(
+      "/api/knowledge/entities?q=customer%20support&limit=50",
+    );
     expect(entitiesRes.status).toBe(200);
     const entitiesBody = entitiesRes.body as {
       items: Array<{ id: string; canonicalName: string; entityType: string }>;
@@ -1021,5 +1023,118 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
     const syncBody = syncSecond.body as { generated: number; skippedUnchanged: number };
     expect(syncBody.generated).toBe(0);
     expect(syncBody.skippedUnchanged).toBeGreaterThanOrEqual(1);
+
+    // 3. Sprint 2 PG end-to-end: impact findings metadata, filters, idempotent concurrency review, and v2 -> v3 finding versioning
+    const filteredFindingsRes = await request(app).get(
+      `/api/impact-findings?analysisId=${analysis.id}&documentId=${sopId}&relationshipType=direct&severity=high`,
+    );
+    expect(filteredFindingsRes.status).toBe(200);
+    const filteredFindingsBody = filteredFindingsRes.body as {
+      items: Array<{
+        id: string;
+        findingVersion: number;
+        version: number;
+        relationshipType: string;
+        severity: string;
+        confidenceRationale: string | null;
+        previousRuleSummary: string | null;
+        revisedRuleSummary: string | null;
+      }>;
+      total: number;
+    };
+    expect(filteredFindingsBody.total).toBeGreaterThanOrEqual(1);
+    const sopFindingV1V2 = filteredFindingsBody.items[0];
+    if (!sopFindingV1V2) throw new Error("Expected sopFindingV1V2");
+    expect(sopFindingV1V2.findingVersion).toBe(1);
+    expect(sopFindingV1V2.version).toBe(1);
+    expect(sopFindingV1V2.relationshipType).toBe("direct");
+    expect(sopFindingV1V2.confidenceRationale).toContain("evidence completeness");
+    expect(sopFindingV1V2.previousRuleSummary).toContain("7 calendar days");
+    expect(sopFindingV1V2.revisedRuleSummary).toContain("14 calendar days");
+
+    const otherOrgFindings = await request(app).get(
+      `/api/impact-findings?analysisId=${analysis.id}&organizationId=other-tenant`,
+    );
+    expect(otherOrgFindings.status).toBe(200);
+    expect((otherOrgFindings.body as { total: number }).total).toBe(0);
+
+    // Approve with idempotencyKey + expectedVersion in PG transaction
+    const pgIdemKey = `pg-idem-${nonce}`;
+    const pgApprove = await request(app)
+      .post(`/api/impact-findings/${sopFindingV1V2.id}/approve`)
+      .send({
+        reviewer: "pg-sprint2-reviewer",
+        note: "Update SOP to 14 days",
+        idempotencyKey: pgIdemKey,
+        expectedVersion: 1,
+      });
+    expect(pgApprove.status).toBe(200);
+    const pgApprovedBody = pgApprove.body as {
+      finding: {
+        version: number;
+        reviewStatus: string;
+        decisions: Array<{
+          action: string;
+          findingVersion: number;
+          evidenceSnapshot: { affectedDocumentEvidence: unknown[] } | null;
+        }>;
+      };
+    };
+    expect(pgApprovedBody.finding.version).toBe(2);
+    expect(pgApprovedBody.finding.reviewStatus).toBe("approved");
+    expect(pgApprovedBody.finding.decisions).toHaveLength(1);
+    expect(pgApprovedBody.finding.decisions[0]?.action).toBe("approve");
+    expect(
+      pgApprovedBody.finding.decisions[0]?.evidenceSnapshot?.affectedDocumentEvidence.length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Replay same idempotencyKey -> idempotent without duplicate audit decision row
+    const pgReplay = await request(app)
+      .post(`/api/impact-findings/${sopFindingV1V2.id}/approve`)
+      .send({
+        reviewer: "pg-sprint2-reviewer",
+        note: "Update SOP to 14 days",
+        idempotencyKey: pgIdemKey,
+        expectedVersion: 1,
+      });
+    expect(pgReplay.status).toBe(200);
+    const pgDecisionsAfterReplay = await request(app).get(
+      `/api/impact-findings/${sopFindingV1V2.id}/decisions`,
+    );
+    expect((pgDecisionsAfterReplay.body as { items: unknown[] }).items).toHaveLength(1);
+
+    // Stale expectedVersion conflict -> 409
+    const pgConflict = await request(app)
+      .post(`/api/impact-findings/${sopFindingV1V2.id}/reject`)
+      .send({ reviewer: "pg-other", idempotencyKey: `pg-idem-2-${nonce}`, expectedVersion: 1 });
+    expect(pgConflict.status).toBe(409);
+
+    // Upload v3 (21 calendar days) on same logical chain and run v2 -> v3 comparison:
+    // verifies new findingVersion=2 with previousFindingId preserved while v1->v2 decision history stays intact!
+    const v3Id = await ingestDoc(
+      `sprint2-refund-v3-${nonce}.txt`,
+      "Refund Eligibility",
+      "Customers may request refunds within 21 calendar days of receiving an order.",
+      { previousDocumentId: v2Id },
+    );
+    const analysisV2V3Res = await changeService.triggerComparison({
+      previousDocumentId: v2Id,
+      newDocumentId: v3Id,
+      force: false,
+    });
+    const analysisV2V3 = await changeService.getAnalysisById(analysisV2V3Res.analysis.id);
+    expect(analysisV2V3.executionStatus).toBe("succeeded");
+    const sopFindingV2V3 = analysisV2V3.findings.find((f) => f.affectedDocumentId === sopId);
+    expect(sopFindingV2V3).toBeDefined();
+    expect(sopFindingV2V3?.findingVersion).toBe(2);
+    expect(sopFindingV2V3?.previousFindingId).toBe(sopFindingV1V2.id);
+    expect(sopFindingV2V3?.reviewStatus).toBe("proposed");
+
+    // Original v1 -> v2 finding & decision audit remain preserved intact
+    const preservedV1V2Decisions = await request(app).get(
+      `/api/impact-findings/${sopFindingV1V2.id}/decisions`,
+    );
+    expect(preservedV1V2Decisions.status).toBe(200);
+    expect((preservedV1V2Decisions.body as { items: unknown[] }).items).toHaveLength(1);
   });
 });
