@@ -1,0 +1,20 @@
+# ADR-008: Multi-Attempt Staged Ingestion & Typed Polymorphic Integrity
+
+- **Status:** Finalized
+- **Date:** 2026-12-04
+
+## Context
+During the Task 04.1 architecture review, three structural weaknesses were identified:
+1. Treating `document_versions` as single-parse with destructive retry cleanup ("wipe uncommitted sections on retry") violates append-only guarantees, drops failure forensics on repeated retries, and risks exposing partial sections.
+2. Untyped polymorphic columns `(target_kind, target_id)` on `approvals` and `provenance_refs` cannot be enforced by PostgreSQL foreign keys or tenant-aware composite `(org_id, target_id)` constraints.
+3. Mixing mutable processing status flags into `document_versions` or `claim_versions` creates tension with PostgreSQL `BEFORE UPDATE OR DELETE` immutability triggers.
+
+## Decision
+1. **Job Generation vs. Multi-Attempt Executions (`ingestion_attempts`), Stage-Generic Fencing & Publication Rules:** Separate the logical **`<stage>_generation`** on `document_version_state` (`parse_generation`, `extract_generation`, `analyze_generation`) from physical worker executions in `ingestion_attempts` (`job_generation`, `attempt_number`, `parent_attempt_id`, `upstream_attempt_id`, non-unique `pg_boss_job_id`, `execution_status`, `lease_expires_at`, `completeness_status`, `is_published`, `error_details`). Canonical `singletonKey` across all queues is `"<stage>:" + documentVersionId + ":gen:" + jobGeneration`, while DB fencing under `document_version_state FOR UPDATE` remains authoritative. Queue payloads carry immutable `jobGeneration`, `initialAttemptId`, and expected upstream attempt pointers (`parseAttemptId` / `extractAttemptId` + `allowPartialInput`), never static `attemptNumber`. Workers validate both stage generation AND upstream published attempt lineage (`upstream_attempt_id` / `active_<upstream>_attempt_id`) at claim & publish. When `parse` publishes, it advances both `extract_generation` and `analyze_generation`; when `extract` publishes, it advances `analyze_generation`. Never auto-publish `partial` parses (`is_published = false`); degraded `analyze.impact` consuming `partial` extraction sets `completeness_status = 'partial_inputs'` and leaves `is_published = false` / `analyze_status = 'partial'`.
+2. **Scoped Composite Staging (`document_sections` & `document_chunks`):** Tag `document_sections` and `document_chunks` with `parse_attempt_id` (`ON DELETE RESTRICT`, `tessivra_block_mutations()` append-only). `document_sections.parent_section_id` and `document_chunks.section_id` reference `document_sections(org_id, document_version_id, parse_attempt_id, id)` directly; `documents.current_version_id` references `document_versions(org_id, document_id, id)`.
+3. **Typed Nullable Composite Foreign Keys:** Replace generic `(target_kind, target_id)` columns on `approvals` and `provenance_refs` with explicit nullable typed target columns paired with scoped composite FKs and `CHECK (num_nonnulls(...) = 1)`. Bind `*_lifecycle_events.approval_id` directly to `approvals(org_id, <target>_id, id)` and use PostgreSQL 15+ column-scoped `ON DELETE SET NULL (<col>)` or `ON DELETE RESTRICT` across all multi-column FKs.
+
+## Consequences
+- **Positive:** Preserves complete parse/extract/analyze retry diagnostics, guarantees zero partial-parse visibility before publish, eliminates schema/trigger contradictions on historical tables, and lets PostgreSQL enforce 100% referential and cross-tenant integrity natively.
+- **Negative:** Requires joins through `document_version_state.active_parse_attempt_id` for active document sections and a single discriminated column mapping helper in the `approvals` / `provenance_refs` write paths.
+- **Open Question:** Define retention/archival policy (`[Verify at Implementation]`) if an organization accumulates many failed historical `document_sections` / `document_chunks` from repeated manual re-parses (e.g., archiving non-published attempts older than N days via an explicit privileged maintenance job).

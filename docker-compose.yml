@@ -1,0 +1,47 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: tessivra-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tessivra}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-tessivra}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - tessivra_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER:-tessivra}" -d "$${POSTGRES_DB:-tessivra}"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  docling:
+    build:
+      context: ./services/docling
+    container_name: tessivra-docling
+    restart: unless-stopped
+    environment:
+      DOCLING_INTERNAL_TOKEN: ${DOCLING_INTERNAL_TOKEN:?DOCLING_INTERNAL_TOKEN must be set in .env}
+      DOCLING_MAX_FILE_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
+      DOCLING_MAX_PAGES: ${DOCLING_MAX_PAGES:-200}
+      DOCLING_DOCUMENT_TIMEOUT_SECONDS: 120
+    # Bind only to loopback so local API reaches it without exposing port 8001 publicly
+    ports:
+      - "127.0.0.1:${DOCLING_PORT:-8001}:8001"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:8001/healthz'', timeout=3)"',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+volumes:
+  tessivra_pgdata:

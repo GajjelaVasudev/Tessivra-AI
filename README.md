@@ -1,0 +1,179 @@
+# Tessivra AI
+
+**Organizational Change Impact Intelligence Platform** — working local foundation connecting a React + Vite + TypeScript frontend, Node.js + Express + TypeScript backend, and PostgreSQL (`pgvector`) via Drizzle ORM.
+
+---
+
+## Repository Structure
+
+```text
+Tessivra AI/
+├── apps/
+│   ├── api/                 # Express + TypeScript + Zod + Drizzle ORM + OpenAPI spec
+│   │   ├── drizzle/         # Drizzle SQL migrations (enables pgvector extension)
+│   │   └── src/
+│   │       ├── ai/          # Google GenAI SDK extractor & configurable model pricing
+│   │       ├── config/      # Zod environment validation
+│   │       ├── db/          # PostgreSQL Pool, Drizzle client, health probe & migrator
+│   │       ├── extraction/  # Verbatim quote gate & Docling anchor grounding
+│   │       ├── jobs/        # pg-boss parse & extraction queues and workers
+│   │       ├── middleware/  # Centralized error handling & 404 handler
+│   │       ├── openapi/     # OpenAPI 3.1 JSON descriptor
+│   │       ├── routes/      # /api/health, /api/documents, /api/claims, /api/extraction
+│   │       ├── app.ts       # Express app factory
+│   │       └── server.ts    # HTTP bootstrap & graceful shutdown
+│   └── web/                 # React + Vite + TypeScript + Tailwind CSS + shadcn/ui
+│       └── src/
+│           ├── components/ui/
+│           ├── lib/         # API client & class utilities
+│           ├── pages/       # Documents & Claims Review pages
+│           └── App.tsx      # Navigation & health status view
+├── docs/                    # Architecture & technical research documentation
+├── docker-compose.yml       # PostgreSQL 16 + pgvector service
+├── .env.example             # Sample local environment variables
+└── package.json             # npm workspace root
+```
+
+---
+
+## Prerequisites
+
+- **Node.js** `>= 22.0.0` and **npm** `>= 10.0.0`
+- **Docker** + **Docker Compose** (or Docker Desktop running locally)
+
+---
+
+## Local Setup
+
+1. **Install workspace dependencies:**
+
+   ```bash
+   npm install
+   ```
+
+2. **Create your local `.env` file (never commit `.env`):**
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   > Default host port is **`5433`** (`POSTGRES_PORT=5433`) to avoid colliding with any local system PostgreSQL instance running on port `5432`.
+
+3. **Start PostgreSQL (`pgvector/pgvector:pg16`) via Docker Compose:**
+
+   ```bash
+   npm run db:up
+   ```
+
+   Verify health:
+
+   ```bash
+   docker compose ps
+   ```
+
+4. **Run Drizzle migrations (enables `pgvector` extension):**
+
+   ```bash
+   npm run db:migrate
+   ```
+
+5. **Start both Backend API and Frontend Web together:**
+   ```bash
+   npm run dev
+   ```
+   Or start individually in separate terminals:
+   ```bash
+   npm run dev:api
+   npm run dev:web
+   ```
+
+---
+
+## Local Endpoints & URLs
+
+- **Web Frontend:** `http://localhost:5173`
+- **Backend API Base:** `http://localhost:4000`
+- **API Liveness Check:** `GET http://localhost:4000/api/health`
+- **Database & `pgvector` Check:** `GET http://localhost:4000/api/health/db`
+- **Documents API:** `POST/GET /api/documents`, `GET /api/documents/logical`, `GET/DELETE /api/documents/:id`, `POST /api/documents/:id/versions/link`, `POST /api/documents/:id/reparse`, `POST /api/documents/:id/extract`, `GET /api/documents/:id/extraction`
+- **Claims & Review API:** `GET /api/claims`, `GET /api/claims/rejected`, `GET /api/claims/:id`, `GET /api/claims/:id/evidence`, `POST /api/claims/:id/approve`, `POST /api/claims/:id/reject`
+- **Policy Change & Impact API:** `POST /api/changes/compare`, `GET /api/changes`, `GET /api/changes/:analysisId`, `GET /api/changes/:analysisId/findings`, `POST /api/impact-findings/:findingId/approve`, `POST /api/impact-findings/:findingId/reject`, `GET /api/impact-findings/:findingId/decisions`
+- **AI Extraction Telemetry:** `GET /api/extraction/status`
+- **OpenAPI 3.1 Specification:** `GET http://localhost:4000/api/openapi.json`
+
+---
+
+## Gemini AI Knowledge Extraction
+
+### Modes & Billing Protection
+
+Tessivra AI keeps Gemini API calls strictly server-side using `@google/genai` and defaults `GEMINI_MODE=mock` so local development never consumes paid API credits unintentionally.
+
+| Variable                   | Default                 | Description                                                                                                |
+| :------------------------- | :---------------------- | :--------------------------------------------------------------------------------------------------------- |
+| `GEMINI_MODE`              | `mock`                  | `mock` (offline deterministic extractor), `disabled` (blocks all extraction), or `live` (calls Gemini API) |
+| `GEMINI_API_KEY`           | empty                   | Server-side API key; required only when `GEMINI_MODE=live` (never exposed to frontend or logs)             |
+| `GEMINI_MODEL`             | `gemini-3.5-flash-lite` | Configurable Gemini model name                                                                             |
+| `GEMINI_TIMEOUT_MS`        | `60000`                 | Request timeout per extraction batch                                                                       |
+| `GEMINI_MAX_INPUT_TOKENS`  | `32000`                 | Pre-flight input token budget cap                                                                          |
+| `GEMINI_MAX_OUTPUT_TOKENS` | `8192`                  | `maxOutputTokens` cap passed to Gemini                                                                     |
+| `GEMINI_PRICING_JSON`      | empty                   | Optional JSON overrides per 1M input/output tokens                                                         |
+
+### Activating Live Gemini Mode Later
+
+1. Set `GEMINI_API_KEY=<your-google-ai-studio-or-paid-key>` in `.env` (never commit `.env`).
+2. Switch `GEMINI_MODE=live` and restart the Express backend.
+3. Optional: override model rates via `GEMINI_PRICING_JSON`, e.g.:
+   `GEMINI_PRICING_JSON={"gemini-3.5-flash-lite":{"inputPer1MTokensUsd":0.30,"outputPer1MTokensUsd":2.50}}`
+4. Quota/billing errors (`402`, `403`, or exhausted quota `429`) fail immediately with diagnostics (`errorCategory: "quota" | "billing"`), record telemetry, and do not retry indefinitely or silently switch models.
+
+### Document-Aware Claim Extraction, Classification & Validation
+
+1. **Docling Parsing (`ingest.parse`):** Extracts normalized `document_sections` with PDF `pageNo`/`pageEnd` + `pdf_bbox` anchors or DOCX/TXT `structured_node` paths, and tracks PDF `pageCoverage` (`totalPages`, `parsedPages`, `failedPages`, `coverageRatio`), reporting `partial_success` whenever pages fail or are unparsed.
+2. **Per-Mode Extraction Queues, Context Splitting & Section Outcomes:** Extraction dispatches to isolated mode queues (`ingest.extract.mock` / `ingest.extract.live`) with claim-time mode fencing, splits enumerated/quoted definitions and `Explanation` blocks into focused evaluation units, carries read-only `<UNTRUSTED_PARENT_CONTEXT readonly="true">` across page/clause breaks (while grounding evidence strictly in child sections), records explicit section/chunk outcomes in `extraction_section_outcomes` (`extracted_claims`, `no_relevant_claims`, `failed`, `skipped_unsupported_language`, `incomplete_input`), and exposes unambiguous `coverageBreakdown` counts separating unsupported-language skips, incomplete inputs, valid zero-claim sections, validation failures, processing failures, and partially evaluated sections (failed chunks never count as evaluated).
+3. **Document Classification:** Every extraction run classifies the document before assuming policy semantics across 11 categories: `act_legislation` (Act / Legislation), `rules_regulations` (Rules / Regulations), `amendment` (Amendment), `guidelines` (Guidelines), `internal_policy` (Internal Policy), `sop_procedure` (SOP / Procedure), `faq` (FAQ), `contract_agreement` (Contract / Agreement), `training_material` (Training Material), `report` (Report), and `other_unknown` (Other / Unknown), storing `confidence`, `reasoning`, and grounded section excerpts on `extraction_runs`.
+4. **Structured Claim Schema (11 Semantic Types):** Captures `requirement`, `prohibition`, `permission`, `definition`, `deadline`, `condition_exception`, `procedure`, `penalty_consequence`, `policy`, `amendment_change`, and `informational_statement` (retaining legacy `business_rule` and `responsibility` compatibility), along with `subject`, `predicate`, `objectValue` (up to `2500` chars to preserve full statutory text without silent truncation; failed structured outputs produce zero partial active claims), `conditions`, and nullable `applicabilityScope`, `effectiveDate` (resolving Gazette commencement-on-publication dates strictly from verified document headers), `deadlineOrDuration`, `sourceSection`, `sourcePage`, and `amendmentDetails` (`targetInstrument`, `amendedProvision`, `replacementOrInsertedText`, `effectiveDate`, `sourceReference`). Unidentifiable fields remain `Unknown` or `null`.
+5. **Strict Evidence Grounding & Isolated Rejection Auditability:** Every active claim requires verbatim substring grounding (`exact` or `whitespace_normalized`, including strict PDF line-wrap spacing alignment across `-\n\n(` and `(or|and)\n\n(marker)` that still stores the exact untouched source slice). Failed candidates (`evidence_verification` mismatches or non-substantive `quality_validation` junk) are quarantined in `rejected_claim_candidates` (readable via `GET /api/claims/rejected`) with full diagnostic reasons and excluded from active `claims` and impact analysis. Deterministic quality rules flag (without silently deleting) incomplete fragments, Gazette boilerplate, misclassified clauses (distinguishing `may` vs `shall`, exclusions, deeming clauses, and office tenures), generic subjects, compound claims, insufficient quotes, and entity/statutory-section-scoped duplicates.
+6. **Amendment Handling:** Amendment documents are classified as `amendment`. Provisions with substantive amendment metadata (`targetInstrument` + `amendedProvision`/`replacementOrInsertedText`) or explicit local substitution/insertion/omission stems are classified as `amendment_change` without misclassifying unrelated standalone obligations in an amendment instrument and without automatically rewriting or deactivating base instrument claims.
+7. **Mock vs. Live Gemini Behavior:** `GEMINI_MODE=mock` uses deterministic heuristics and is explicitly labeled (`aiMode: "mock"`, `provider: "gemini-mock"`, `"Mock deterministic classification: ..."` in classification reasoning and **Mock Extraction** badge in the UI); live mode sends `<UNTRUSTED_DOCUMENT_SECTION>` delimited content to `@google/genai`, validates responses strictly with Zod, handles transient 429 per-minute rate pacing separately from non-retryable quota/billing errors, and records provider-reported token telemetry without fabricating counts.
+8. **Human Review & Filtering:** All extracted claims enter `proposed` status and are reviewed in **Claims Review** or via `GET /api/claims` (with optional `reviewStatus`, `validationStatus`, and `category` filters) and `POST /api/claims/:id/approve` or `/reject`.
+
+### Extraction Quality Closure & Controlled Live Evaluation (`gemini-3.5-flash-lite`)
+
+Verified across the 4 Consumer Protection PDFs after Tasks 05.4.5–05.4.6 fixes (`0` failed sections across all 4 documents, `565` active proposed claims, `0` auto-approvals, full prior history preserved):
+
+| Document                             | Run Gen | Active Claims (Flagged / Rejected) | Coverage (`eval / skip / fail`) | Key Verified Fixes                                                                                                                             |
+| :----------------------------------- | :-----: | :--------------------------------: | :-----------------------------: | :--------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Dark Patterns Guidelines, 2023**   |  `#9`   |          `49` (`1` / `3`)          |    `14 / 8 / 0` (`22` total)    | Recovered `"Drip pricing"` (`exact`) & `"Subscription trap"`; `2023-11-30` effective date; `8` Hindi pages skipped cleanly                     |
+| **E-Commerce Amendment Rules, 2021** |  `#9`   |          `3` (`0` / `0`)           |     `5 / 1 / 0` (`6` total)     | Rule 4(1) classified `amendment_change` (`accepted`, `exact`, `2021-05-17`); `1` Hindi page skipped cleanly                                    |
+| **E-Commerce Rules, 2020**           |  `#9`   |          `70` (`3` / `8`)          |    `9 / 8 / 0` (`17` total)     | `2020-07-23` effective date; `8` Hindi pages skipped cleanly                                                                                   |
+| **Consumer Protection Act, 2019**    |  `#9`   |        `443` (`32` / `38`)         |    `46 / 0 / 0` (`46` total)    | `0` failed sections (`CHAPTER I` p. 7 recovered `14` claims incl. `"service"` & `"consumer"`); s. 101 `18/18` attributed to Central Government |
+
+### Known Limitations
+
+- Authentication and organization tenancy (`Better Auth` + `org_id` + PostgreSQL RLS) are deferred to a later milestone; reviewer identity currently defaults to a caller-supplied or `"local-reviewer"` label.
+- Automatic document rewriting and automatic cross-instrument claim replacement are intentionally out of scope: amendments are preserved alongside existing claims for human review.
+- Bilingual Gazette PDFs whose parsed sections contain only Devanagari/non-Latin script on early pages are safely skipped as `skipped_unsupported_language` without wasting Gemini requests (`8` sections in Dark Patterns Guidelines, `8` in E-Commerce Rules 2020, `1` in Amendment Rules 2021).
+- Strict substring grounding continues to quarantine model candidates that paraphrase or splice non-contiguous source sentences into `rejected_claim_candidates` (e.g., `3` in Dark Patterns, `8` in E-Commerce Rules 2020, `38` in CP Act 2019), trading recall on paraphrased spans for zero hallucinated citations in active claims.
+
+---
+
+## Document Versioning, Policy Change Detection & Impact Intelligence
+
+1. **Immutable Document Versioning:** Uploaded documents remain immutable blobs (`documents`), optionally grouped into `logical_documents` chains (`version_number`, `previous_version_id`) at upload time or via `POST /api/documents/:id/versions/link`.
+2. **Policy Change Detection (`analyze.policy-change`):** Comparing `previousDocumentId` (`v1`) and `newDocumentId` (`v2`) pairs extracted grounded claims, flags numeric/duration/obligation/condition shifts (e.g., `7 calendar days` -> `14 calendar days`), added/removed/ambiguous rules while ignoring superficial wording changes, and stores verbatim `previous_evidence` and `new_evidence` snapshots in `claim_changes`.
+3. **Organizational Impact Analysis:** Every detected change is evaluated across active candidate documents (SOPs, FAQs, Training manuals, etc.), distinguishing `confirmed_outdated`, `potentially_affected`, and `related_unaffected` while guarding against unrelated domains (e.g. travel expense windows) and recording only explicitly evidenced teams and processes in `impact_findings`.
+4. **Human Impact Review & Audit Trail:** Findings enter `proposed` status in the **Policy Changes** tab and are explicitly approved or rejected (`POST /api/impact-findings/:findingId/approve` or `/reject`), recording every decision with reviewer identity and optional comment in append-only `impact_review_decisions`.
+
+---
+
+## Quality & Testing Commands
+
+```bash
+npm test                                    # Run Vitest suites with mocked Gemini responses
+$env:TESSIVRA_RUN_PG_TESTS="1"; npm test    # Include live PostgreSQL Drizzle integration tests
+npm run typecheck                           # Strict TypeScript checks across workspaces
+npm run lint                                # ESLint flat config checks
+npm run format:check
+npm run build                               # Compile API (tsc) and Web (vite build)
+```
