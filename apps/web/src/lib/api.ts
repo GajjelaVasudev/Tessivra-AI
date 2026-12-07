@@ -192,6 +192,9 @@ export interface ChangeAnalysisItem {
   aiMode: string;
   modelName: string;
   changesDetectedCount: number | null;
+  unchangedCount?: number | null;
+  contradictionsCount?: number | null;
+  supersessionsCount?: number | null;
   findingsCount: number | null;
   errorCode: string | null;
   errorCategory: string | null;
@@ -269,6 +272,12 @@ export interface ClaimItem {
   reviewedBy: string | null;
   reviewedAt: string | null;
   isActive: boolean;
+  temporalStatus?: string;
+  validFrom?: string | null;
+  validUntil?: string | null;
+  observedAt?: string;
+  supersededAt?: string | null;
+  supersededByClaimId?: string | null;
   createdAt: string;
   updatedAt: string;
   evidence: ClaimEvidenceItem[];
@@ -640,6 +649,153 @@ export async function decideImpactFinding(
   }
   const body = (await res.json()) as { finding: ImpactFindingItem };
   return body.finding;
+}
+
+export interface KnowledgeEntityItem {
+  id: string;
+  organizationId: string;
+  entityType: string;
+  canonicalName: string;
+  normalizedName: string;
+  description: string | null;
+  aliases: string[];
+  relationshipCount: number;
+  createdAt: string;
+}
+
+export interface KnowledgeRelationshipItem {
+  id: string;
+  organizationId: string;
+  relationType: string;
+  status: string;
+  confidence: number | null;
+  rationale: string | null;
+  sourceClaimId: string | null;
+  sourceClaimStatement: string | null;
+  targetClaimId: string | null;
+  targetClaimStatement: string | null;
+  sourceDocumentId: string | null;
+  sourceDocumentFilename: string | null;
+  targetDocumentId: string | null;
+  targetDocumentFilename: string | null;
+  provenance: {
+    documentId: string | null;
+    documentVersionNumber: number | null;
+    sectionId: string | null;
+    pageNo: number | null;
+    verbatimQuote: string | null;
+  };
+  validFrom: string | null;
+  validUntil: string | null;
+  observedAt: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+}
+
+export interface KnowledgeSearchHitItem {
+  claim: ClaimItem;
+  temporalStatus: string;
+  validFrom: string | null;
+  validUntil: string | null;
+  observedAt: string;
+  supersededAt: string | null;
+  supersededByClaimId: string | null;
+  score: number;
+  ftsScore: number;
+  vectorScore: number;
+  entities: Array<{
+    id: string;
+    entityType: string;
+    canonicalName: string;
+    relationType: string;
+    relationshipStatus: string;
+  }>;
+}
+
+export async function listKnowledgeEntities(
+  filter?: { entityType?: string; q?: string },
+  signal?: AbortSignal,
+): Promise<KnowledgeEntityItem[]> {
+  const params = new URLSearchParams();
+  if (filter?.entityType) params.set("entityType", filter.entityType);
+  if (filter?.q) params.set("q", filter.q);
+  const query = params.toString();
+  const res = await fetch(
+    `${API_BASE}/api/knowledge/entities${query ? `?${query}` : ""}`,
+    signal ? { signal } : undefined,
+  );
+  if (!res.ok) return [];
+  const body = (await res.json()) as { items?: KnowledgeEntityItem[] };
+  return body.items ?? [];
+}
+
+export async function listKnowledgeRelationships(
+  filter?: { relationType?: string; status?: string },
+  signal?: AbortSignal,
+): Promise<KnowledgeRelationshipItem[]> {
+  const params = new URLSearchParams();
+  if (filter?.relationType) params.set("relationType", filter.relationType);
+  if (filter?.status) params.set("status", filter.status);
+  const query = params.toString();
+  const res = await fetch(
+    `${API_BASE}/api/knowledge/relationships${query ? `?${query}` : ""}`,
+    signal ? { signal } : undefined,
+  );
+  if (!res.ok) return [];
+  const body = (await res.json()) as { items?: KnowledgeRelationshipItem[] };
+  return body.items ?? [];
+}
+
+export async function decideKnowledgeRelationship(
+  relationshipId: string,
+  decision: "confirmed" | "rejected",
+  reviewer?: string,
+): Promise<KnowledgeRelationshipItem> {
+  const endpoint = decision === "confirmed" ? "approve" : "reject";
+  const res = await fetch(
+    `${API_BASE}/api/knowledge/relationships/${encodeURIComponent(relationshipId)}/${endpoint}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(reviewer ? { reviewer } : {}),
+    },
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to update relationship (HTTP ${String(res.status)})`,
+    );
+  }
+  const body = (await res.json()) as { relationship: KnowledgeRelationshipItem };
+  return body.relationship;
+}
+
+export async function searchKnowledge(
+  filter: {
+    q?: string;
+    mode?: "hybrid" | "fts" | "vector";
+    entityId?: string;
+    includeHistorical?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<{ items: KnowledgeSearchHitItem[]; total: number }> {
+  const params = new URLSearchParams();
+  if (filter.q) params.set("q", filter.q);
+  if (filter.mode) params.set("mode", filter.mode);
+  if (filter.entityId) params.set("entityId", filter.entityId);
+  if (filter.includeHistorical) params.set("includeHistorical", "true");
+  const res = await fetch(
+    `${API_BASE}/api/knowledge/search?${params.toString()}`,
+    signal ? { signal } : undefined,
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Knowledge search failed (HTTP ${String(res.status)})`,
+    );
+  }
+  const body = (await res.json()) as { items: KnowledgeSearchHitItem[]; total: number };
+  return body;
 }
 
 export function uploadDocumentWithProgress(
