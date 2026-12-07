@@ -1,0 +1,668 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowRight, CheckCircle2, GitCompare, History, Quote, XCircle } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  comparePolicyVersions,
+  decideImpactFinding,
+  getChangeAnalysisById,
+  listChangeAnalyses,
+  listDocuments,
+  type ChangeAnalysisItem,
+  type DocumentItem,
+  type EvidenceSnapshotItem,
+  type ImpactFindingItem,
+} from "@/lib/api";
+
+const POLL_INTERVAL_MS = 2000;
+
+function analysisStatusVariant(status: string) {
+  if (status === "succeeded") return "success" as const;
+  if (status === "queued" || status === "processing") return "warning" as const;
+  if (status === "failed") return "destructive" as const;
+  return "secondary" as const;
+}
+
+function impactClassificationVariant(classification: string) {
+  if (classification === "confirmed_outdated") return "destructive" as const;
+  if (classification === "potentially_affected") return "warning" as const;
+  return "success" as const;
+}
+
+function formatClassificationLabel(classification: string): string {
+  if (classification === "confirmed_outdated") return "Confirmed Outdated";
+  if (classification === "potentially_affected") return "Potentially Affected";
+  if (classification === "related_unaffected") return "Related (Unaffected)";
+  return classification;
+}
+
+function reviewVariant(status: string) {
+  if (status === "approved") return "success" as const;
+  if (status === "rejected") return "destructive" as const;
+  return "warning" as const;
+}
+
+function formatEvidenceLocation(ev: EvidenceSnapshotItem): string {
+  const prefix = ev.sectionHeading ? `${ev.sectionHeading} · ` : "";
+  if (ev.anchor.kind === "pdf_bbox") {
+    return `${prefix}Page ${String(ev.anchor.pageNo)}`;
+  }
+  const path = ev.anchor.sectionPath.join(" > ");
+  return path ? `${prefix}${path}` : `${prefix}${ev.anchor.itemType}`;
+}
+
+function EvidenceQuoteList({ label, items }: { label: string; items: EvidenceSnapshotItem[] }) {
+  if (items.length === 0) {
+    return (
+      <div className="rounded-md border border-border bg-muted/20 p-2.5 text-xs text-muted-foreground">
+        <p className="font-semibold">{label}</p>
+        <p className="mt-1">None (not present in this version).</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5 rounded-md border border-border bg-muted/20 p-2.5 text-xs">
+      <p className="font-semibold text-foreground">{label}</p>
+      {items.map((ev, idx) => (
+        <div key={`${ev.sectionId}-${String(idx)}`} className="space-y-1">
+          <span className="inline-block rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-secondary-foreground">
+            {formatEvidenceLocation(ev)}
+          </span>
+          <blockquote className="border-l-2 border-primary/40 pl-2 italic text-foreground">
+            &ldquo;{ev.verbatimQuote}&rdquo;
+          </blockquote>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function PolicyChangesPage() {
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [analyses, setAnalyses] = useState<ChangeAnalysisItem[]>([]);
+  const [selectedAnalysis, setSelectedAnalysis] = useState<ChangeAnalysisItem | null>(null);
+  const [previousDocId, setPreviousDocId] = useState<string>("");
+  const [newDocId, setNewDocId] = useState<string>("");
+  const [classificationFilter, setClassificationFilter] = useState<string>("all");
+  const [reviewFilter, setReviewFilter] = useState<string>("all");
+  const [reviewerName, setReviewerName] = useState<string>("local-reviewer");
+  const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState<boolean>(true);
+  const [comparing, setComparing] = useState<boolean>(false);
+  const [actingFindingId, setActingFindingId] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const loadAll = useCallback(async (signal?: AbortSignal, silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [docs, list] = await Promise.all([listDocuments(signal), listChangeAnalyses(signal)]);
+      if (signal?.aborted) return;
+      setDocuments(docs);
+      setAnalyses(list);
+
+      setSelectedAnalysis((prev) => {
+        if (prev) {
+          return list.find((a) => a.id === prev.id) ?? list[0] ?? null;
+        }
+        return list[0] ?? null;
+      });
+      setErrorMessage(null);
+    } catch (err: unknown) {
+      if (!signal?.aborted) {
+        setErrorMessage(err instanceof Error ? err.message : "Unable to load policy changes");
+      }
+    } finally {
+      if (!signal?.aborted && !silent) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadAll(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [loadAll]);
+
+  const hasActiveAnalysis = useMemo(
+    () =>
+      analyses.some((a) => a.executionStatus === "queued" || a.executionStatus === "processing") ||
+      selectedAnalysis?.executionStatus === "queued" ||
+      selectedAnalysis?.executionStatus === "processing",
+    [analyses, selectedAnalysis],
+  );
+
+  useEffect(() => {
+    if (!hasActiveAnalysis) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void loadAll(controller.signal, true);
+      if (selectedAnalysis) {
+        void getChangeAnalysisById(selectedAnalysis.id, controller.signal)
+          .then((fresh) => {
+            if (!controller.signal.aborted) {
+              setSelectedAnalysis(fresh);
+            }
+          })
+          .catch(() => undefined);
+      }
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [hasActiveAnalysis, loadAll, selectedAnalysis]);
+
+  const comparableDocs = useMemo(
+    () => documents.filter((d) => Boolean(d.activeExtractionRunId)),
+    [documents],
+  );
+
+  const handleCompare = async () => {
+    if (!previousDocId || !newDocId) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setComparing(true);
+    try {
+      const res = await comparePolicyVersions({
+        previousDocumentId: previousDocId,
+        newDocumentId: newDocId,
+        force: true,
+      });
+      setSelectedAnalysis(res.analysis);
+      setAnalyses((prev) => [res.analysis, ...prev.filter((a) => a.id !== res.analysis.id)]);
+      setStatusMessage(
+        res.skipped
+          ? "Loaded existing completed policy change analysis."
+          : "Queued policy change detection and organizational impact analysis.",
+      );
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to compare document versions");
+    } finally {
+      setComparing(false);
+    }
+  };
+
+  const handleReviewDecision = async (findingId: string, decision: "approved" | "rejected") => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setActingFindingId(findingId);
+    try {
+      const note = decisionNotes[findingId]?.trim();
+      const updated = await decideImpactFinding(findingId, decision, {
+        reviewer: reviewerName.trim() || "local-reviewer",
+        ...(note ? { note } : {}),
+      });
+      setSelectedAnalysis((prev) =>
+        prev
+          ? {
+              ...prev,
+              findings: prev.findings.map((f) => (f.id === findingId ? updated : f)),
+            }
+          : null,
+      );
+      setStatusMessage(
+        `Impact finding marked as ${updated.reviewStatus} by ${updated.reviewedBy ?? "local-reviewer"}.`,
+      );
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to record impact decision");
+    } finally {
+      setActingFindingId(null);
+    }
+  };
+
+  const filteredFindings = useMemo(() => {
+    const items: ImpactFindingItem[] = selectedAnalysis?.findings ?? [];
+    return items.filter((f) => {
+      if (classificationFilter !== "all" && f.impactClassification !== classificationFilter) {
+        return false;
+      }
+      if (reviewFilter !== "all" && f.reviewStatus !== reviewFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [selectedAnalysis, classificationFilter, reviewFilter]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold">Policy Changes &amp; Impact Review</h2>
+          <p className="text-sm text-muted-foreground">
+            Compare document versions, inspect side-by-side rule evidence, and approve or reject
+            organizational impact findings.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          <label className="text-muted-foreground" htmlFor="impact-reviewer-input">
+            Reviewer:
+          </label>
+          <input
+            id="impact-reviewer-input"
+            type="text"
+            value={reviewerName}
+            onChange={(event) => {
+              setReviewerName(event.target.value);
+            }}
+            className="rounded-md border border-border bg-background px-2.5 py-1 text-xs"
+            placeholder="local-reviewer"
+          />
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <GitCompare className="h-4 w-4 text-primary" />
+            Compare Policy Versions
+          </CardTitle>
+          <CardDescription>
+            Select two documents with completed claim extraction to detect rule changes and affected
+            organizational documents.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-3">
+            <div>
+              <label
+                className="mb-1 block text-xs text-muted-foreground"
+                htmlFor="previous-version-select"
+              >
+                Previous Version
+              </label>
+              <select
+                id="previous-version-select"
+                value={previousDocId}
+                onChange={(event) => {
+                  setPreviousDocId(event.target.value);
+                }}
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm"
+              >
+                <option value="">Select previous policy version...</option>
+                {comparableDocs.map((doc) => (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.filename}
+                    {doc.logicalDocumentId ? ` (v${String(doc.versionNumber)})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                className="mb-1 block text-xs text-muted-foreground"
+                htmlFor="new-version-select"
+              >
+                Updated Version
+              </label>
+              <select
+                id="new-version-select"
+                value={newDocId}
+                onChange={(event) => {
+                  setNewDocId(event.target.value);
+                }}
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm"
+              >
+                <option value="">Select updated policy version...</option>
+                {comparableDocs.map((doc) => (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.filename}
+                    {doc.logicalDocumentId ? ` (v${String(doc.versionNumber)})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-end">
+              <Button
+                className="w-full"
+                disabled={!previousDocId || !newDocId || previousDocId === newDocId || comparing}
+                onClick={() => {
+                  void handleCompare();
+                }}
+              >
+                {comparing ? "Starting Analysis..." : "Analyze Policy Change"}
+              </Button>
+            </div>
+          </div>
+
+          {errorMessage && (
+            <p
+              role="alert"
+              className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+            >
+              {errorMessage}
+            </p>
+          )}
+          {statusMessage && (
+            <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+              {statusMessage}
+            </p>
+          )}
+
+          {analyses.length > 0 && (
+            <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+              {analyses.map((item) => (
+                <Button
+                  key={item.id}
+                  variant={selectedAnalysis?.id === item.id ? "default" : "outline"}
+                  className="px-2.5 py-1 text-xs"
+                  onClick={() => {
+                    setSelectedAnalysis(item);
+                  }}
+                >
+                  {item.previousDocumentFilename} (v{String(item.previousVersionNumber)}) &rarr;{" "}
+                  {item.newDocumentFilename} (v{String(item.newVersionNumber)})
+                  <Badge variant={analysisStatusVariant(item.executionStatus)} className="ml-1.5">
+                    {item.executionStatus}
+                  </Badge>
+                </Button>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {loading ? (
+        <p className="text-sm text-muted-foreground">Loading policy change analyses...</p>
+      ) : !selectedAnalysis ? (
+        <Card>
+          <CardContent className="py-10 text-center text-sm text-muted-foreground">
+            No policy change analyses run yet. Select two extracted versions above to start.
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">
+                    Policy Changes: {selectedAnalysis.previousDocumentFilename} (v
+                    {String(selectedAnalysis.previousVersionNumber)}) &rarr;{" "}
+                    {selectedAnalysis.newDocumentFilename} (v
+                    {String(selectedAnalysis.newVersionNumber)})
+                  </CardTitle>
+                  <CardDescription>
+                    Analysis generation #{String(selectedAnalysis.analysisGeneration)} · Mode:{" "}
+                    {selectedAnalysis.aiMode}
+                  </CardDescription>
+                </div>
+                <Badge variant={analysisStatusVariant(selectedAnalysis.executionStatus)}>
+                  {selectedAnalysis.executionStatus}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {selectedAnalysis.executionStatus === "failed" && (
+                <p
+                  role="alert"
+                  className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+                >
+                  {selectedAnalysis.errorMessage ?? selectedAnalysis.errorCode ?? "Analysis failed"}
+                </p>
+              )}
+
+              {selectedAnalysis.changes.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {selectedAnalysis.executionStatus === "queued" ||
+                  selectedAnalysis.executionStatus === "processing"
+                    ? "Change analysis running..."
+                    : "No material business-rule changes detected between these versions."}
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {selectedAnalysis.changes.map((ch) => (
+                    <div
+                      key={ch.id}
+                      data-testid={`claim-change-${ch.id}`}
+                      className="space-y-2.5 rounded-md border border-border p-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="secondary">{ch.changeType}</Badge>
+                        <Badge variant={ch.significance === "high" ? "destructive" : "warning"}>
+                          {ch.significance} significance
+                        </Badge>
+                        <span className="text-sm font-medium">{ch.affectedConcept}</span>
+                        {ch.direction && <Badge variant="secondary">{ch.direction}</Badge>}
+                      </div>
+
+                      {(ch.previousValue || ch.newValue) && (
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="rounded bg-red-50 px-2 py-0.5 font-mono text-red-800">
+                            {ch.previousValue ?? "none"}
+                          </span>
+                          <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+                          <span className="rounded bg-emerald-50 px-2 py-0.5 font-mono text-emerald-800">
+                            {ch.newValue ?? "removed"}
+                          </span>
+                        </div>
+                      )}
+
+                      <p className="text-xs text-muted-foreground">{ch.explanation}</p>
+
+                      <div className="grid gap-3 md:grid-cols-2">
+                        <EvidenceQuoteList
+                          label="Previous Policy Evidence"
+                          items={ch.previousEvidence}
+                        />
+                        <EvidenceQuoteList label="Updated Policy Evidence" items={ch.newEvidence} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">
+                Organizational Impact Findings ({String(selectedAnalysis.findings.length)})
+              </CardTitle>
+              <CardDescription>
+                Review each evidence-backed finding and explicitly approve or reject recommended
+                updates.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    "all",
+                    "confirmed_outdated",
+                    "potentially_affected",
+                    "related_unaffected",
+                  ] as const
+                ).map((cls) => (
+                  <Button
+                    key={cls}
+                    variant={classificationFilter === cls ? "default" : "outline"}
+                    className="px-2.5 py-1 text-xs"
+                    onClick={() => {
+                      setClassificationFilter(cls);
+                    }}
+                  >
+                    {cls === "all" ? "All Classifications" : formatClassificationLabel(cls)}
+                  </Button>
+                ))}
+
+                <span className="mx-1 text-muted-foreground">|</span>
+
+                {(["all", "proposed", "approved", "rejected"] as const).map((st) => (
+                  <Button
+                    key={st}
+                    variant={reviewFilter === st ? "default" : "outline"}
+                    className="px-2.5 py-1 text-xs capitalize"
+                    onClick={() => {
+                      setReviewFilter(st);
+                    }}
+                  >
+                    {st}
+                  </Button>
+                ))}
+              </div>
+
+              {filteredFindings.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No impact findings match the current filter.
+                </p>
+              ) : (
+                <div className="space-y-4">
+                  {filteredFindings.map((finding) => (
+                    <div
+                      key={finding.id}
+                      data-testid={`impact-finding-${finding.id}`}
+                      className="space-y-3 rounded-md border border-border p-4 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold">
+                              {finding.affectedDocumentFilename}
+                            </span>
+                            <Badge
+                              variant={impactClassificationVariant(finding.impactClassification)}
+                            >
+                              {formatClassificationLabel(finding.impactClassification)}
+                            </Badge>
+                            <Badge variant={reviewVariant(finding.reviewStatus)}>
+                              {finding.reviewStatus}
+                            </Badge>
+                            {finding.confidence !== null && (
+                              <span className="font-mono text-muted-foreground">
+                                {String(Math.round(finding.confidence * 100))}% confidence
+                              </span>
+                            )}
+                          </div>
+                          {finding.affectedClaimStatement && (
+                            <p className="font-medium text-foreground">
+                              Affected claim: {finding.affectedClaimStatement}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="outline"
+                            className="px-2.5 py-1 text-xs"
+                            disabled={
+                              actingFindingId === finding.id || finding.reviewStatus === "approved"
+                            }
+                            aria-label={`Approve finding ${finding.id}`}
+                            onClick={() => {
+                              void handleReviewDecision(finding.id, "approved");
+                            }}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                            Approve
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="px-2.5 py-1 text-xs"
+                            disabled={
+                              actingFindingId === finding.id || finding.reviewStatus === "rejected"
+                            }
+                            aria-label={`Reject finding ${finding.id}`}
+                            onClick={() => {
+                              void handleReviewDecision(finding.id, "rejected");
+                            }}
+                          >
+                            <XCircle className="h-3.5 w-3.5 text-red-600" />
+                            Reject
+                          </Button>
+                        </div>
+                      </div>
+
+                      <p className="text-muted-foreground">{finding.reason}</p>
+                      <p className="rounded bg-muted/40 px-2.5 py-1.5 text-foreground">
+                        <span className="font-semibold">Recommended Action:</span>{" "}
+                        {finding.recommendedAction}
+                      </p>
+
+                      {(finding.affectedTeams.length > 0 ||
+                        finding.affectedProcesses.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {finding.affectedTeams.map((team) => (
+                            <Badge key={team} variant="secondary">
+                              Team: {team}
+                            </Badge>
+                          ))}
+                          {finding.affectedProcesses.map((proc) => (
+                            <Badge key={proc} variant="secondary">
+                              Process: {proc}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5 border-t border-border pt-2.5">
+                        <p className="flex items-center gap-1.5 font-semibold uppercase tracking-wide text-muted-foreground">
+                          <Quote className="h-3.5 w-3.5" />
+                          Supporting Evidence in {finding.affectedDocumentFilename}
+                        </p>
+                        <EvidenceQuoteList
+                          label="Affected Document Evidence"
+                          items={finding.affectedDocumentEvidence}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
+                        <input
+                          type="text"
+                          value={decisionNotes[finding.id] ?? ""}
+                          onChange={(event) => {
+                            const val = event.target.value;
+                            setDecisionNotes((prev) => ({ ...prev, [finding.id]: val }));
+                          }}
+                          placeholder="Optional review comment (e.g. Confirm SOP update ticket)"
+                          aria-label={`Review note for ${finding.id}`}
+                          className="min-w-64 flex-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs"
+                        />
+                        {finding.reviewedBy && finding.reviewedAt && (
+                          <span className="text-[11px] text-muted-foreground">
+                            Reviewed by <span className="font-medium">{finding.reviewedBy}</span> at{" "}
+                            {new Date(finding.reviewedAt).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+
+                      {finding.decisions.length > 0 && (
+                        <div className="border-t border-border pt-2">
+                          <p className="mb-1 flex items-center gap-1 font-semibold text-muted-foreground">
+                            <History className="h-3 w-3" />
+                            Review History ({String(finding.decisions.length)})
+                          </p>
+                          <ul className="space-y-0.5 text-[11px] text-muted-foreground">
+                            {finding.decisions.map((dec) => (
+                              <li key={dec.id}>
+                                {dec.previousStatus} &rarr; {dec.newStatus} by{" "}
+                                <span className="font-medium text-foreground">
+                                  {dec.reviewerIdentity}
+                                </span>{" "}
+                                ({new Date(dec.createdAt).toLocaleString()})
+                                {dec.decisionNote ? ` — "${dec.decisionNote}"` : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
