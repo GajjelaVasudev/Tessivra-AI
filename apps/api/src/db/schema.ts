@@ -112,6 +112,20 @@ export const IMPACT_CLASSIFICATIONS = [
   "potentially_affected",
   "related_unaffected",
 ] as const;
+export const IMPACT_CATEGORIES = [
+  "deadline_shift",
+  "obligation_change",
+  "prohibition_change",
+  "scope_change",
+  "definition_change",
+  "procedure_change",
+  "rule_removal",
+  "rule_addition",
+  "contradiction_risk",
+] as const;
+export const IMPACT_RELATIONSHIP_TYPES = ["direct", "indirect", "uncertain"] as const;
+export const IMPACT_SEVERITY_LEVELS = ["critical", "high", "medium", "low"] as const;
+export const IMPACT_REVIEW_ACTIONS = ["approve", "reject"] as const;
 export const EXTRACTION_SECTION_OUTCOMES = [
   "extracted_claims",
   "no_relevant_claims",
@@ -174,6 +188,10 @@ export type ChangeAnalysisStatus = (typeof CHANGE_ANALYSIS_STATUSES)[number];
 export type ClaimChangeType = (typeof CLAIM_CHANGE_TYPES)[number];
 export type ChangeSignificanceLevel = (typeof CHANGE_SIGNIFICANCE_LEVELS)[number];
 export type ImpactClassification = (typeof IMPACT_CLASSIFICATIONS)[number];
+export type ImpactCategory = (typeof IMPACT_CATEGORIES)[number];
+export type ImpactRelationshipType = (typeof IMPACT_RELATIONSHIP_TYPES)[number];
+export type ImpactSeverityLevel = (typeof IMPACT_SEVERITY_LEVELS)[number];
+export type ImpactReviewAction = (typeof IMPACT_REVIEW_ACTIONS)[number];
 export type ExtractionSectionOutcome = (typeof EXTRACTION_SECTION_OUTCOMES)[number];
 export type ClaimRejectionStage = (typeof CLAIM_REJECTION_STAGES)[number];
 export type KnowledgeEntityType = (typeof KNOWLEDGE_ENTITY_TYPES)[number];
@@ -216,6 +234,22 @@ export interface EvidenceSnapshot {
   verbatimQuote: string;
   pageNo: number | null;
   anchor: EvidenceAnchor;
+}
+
+export interface ConfidenceFactorsSnapshot {
+  exactClaimSupersession: boolean;
+  directEntityMatches: number;
+  evidenceCompleteness: number;
+  scopeJurisdictionCompatible: boolean;
+  effectiveDateCompatible: boolean;
+  exceptionCompatible: boolean;
+  relationshipDirectness: ImpactRelationshipType;
+}
+
+export interface ReviewEvidenceAuditSnapshot {
+  previousPolicyEvidence: EvidenceSnapshot[];
+  updatedPolicyEvidence: EvidenceSnapshot[];
+  affectedDocumentEvidence: EvidenceSnapshot[];
 }
 
 export interface PdfBoundingBox {
@@ -777,6 +811,7 @@ export const changeAnalyses = pgTable(
   "change_analyses",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull().default("default"),
     logicalDocumentId: uuid("logical_document_id").references(() => logicalDocuments.id, {
       onDelete: "set null",
     }),
@@ -831,6 +866,7 @@ export const changeAnalyses = pgTable(
       table.newDocumentId,
       table.createdAt.desc(),
     ),
+    index("change_analyses_org_idx").on(table.organizationId, table.createdAt.desc()),
     check(
       "change_analyses_distinct_docs_chk",
       sql`${table.previousDocumentId} <> ${table.newDocumentId}`,
@@ -916,19 +952,27 @@ export const impactFindings = pgTable(
   "impact_findings",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull().default("default"),
     analysisId: uuid("analysis_id")
       .notNull()
       .references(() => changeAnalyses.id, { onDelete: "cascade" }),
     claimChangeId: uuid("claim_change_id")
       .notNull()
       .references(() => claimChanges.id, { onDelete: "cascade" }),
+    changedClaimId: uuid("changed_claim_id").references(() => claims.id, { onDelete: "set null" }),
     affectedDocumentId: uuid("affected_document_id")
       .notNull()
       .references(() => documents.id, { onDelete: "cascade" }),
     affectedClaimId: uuid("affected_claim_id").notNull(),
     impactClassification: text("impact_classification").notNull(),
+    impactCategory: text("impact_category").notNull().default("obligation_change"),
+    relationshipType: text("relationship_type").notNull().default("direct"),
+    relationshipExplanation: text("relationship_explanation").notNull().default(""),
+    previousRuleSummary: text("previous_rule_summary"),
+    revisedRuleSummary: text("revised_rule_summary"),
     affectedTeams: jsonb("affected_teams").$type<string[]>().notNull(),
     affectedProcesses: jsonb("affected_processes").$type<string[]>().notNull(),
+    matchedEntityIds: jsonb("matched_entity_ids").$type<string[]>().notNull().default([]),
     reason: text("reason").notNull(),
     recommendedAction: text("recommended_action").notNull(),
     previousPolicyEvidence: jsonb("previous_policy_evidence").$type<EvidenceSnapshot[]>().notNull(),
@@ -937,7 +981,14 @@ export const impactFindings = pgTable(
       .$type<EvidenceSnapshot[]>()
       .notNull(),
     confidence: real("confidence"),
+    confidenceRationale: text("confidence_rationale"),
+    confidenceFactors: jsonb("confidence_factors").$type<ConfidenceFactorsSnapshot | null>(),
+    severity: text("severity").notNull().default("medium"),
+    severityRationale: text("severity_rationale"),
     findingFingerprint: text("finding_fingerprint").notNull(),
+    findingVersion: integer("finding_version").notNull().default(1),
+    previousFindingId: uuid("previous_finding_id"),
+    version: integer("version").notNull().default(1),
     reviewStatus: text("review_status").notNull().default("proposed"),
     reviewedBy: text("reviewed_by"),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
@@ -956,9 +1007,27 @@ export const impactFindings = pgTable(
     ),
     index("impact_findings_analysis_idx").on(table.analysisId, table.createdAt),
     index("impact_findings_review_status_idx").on(table.reviewStatus, table.createdAt.desc()),
+    index("impact_findings_org_status_idx").on(
+      table.organizationId,
+      table.reviewStatus,
+      table.severity,
+    ),
+    index("impact_findings_doc_idx").on(table.affectedDocumentId, table.createdAt.desc()),
     check(
       "impact_findings_classification_chk",
       sql`${table.impactClassification} IN ('confirmed_outdated', 'potentially_affected', 'related_unaffected')`,
+    ),
+    check(
+      "impact_findings_category_chk",
+      sql`${table.impactCategory} IN ('deadline_shift', 'obligation_change', 'prohibition_change', 'scope_change', 'definition_change', 'procedure_change', 'rule_removal', 'rule_addition', 'contradiction_risk')`,
+    ),
+    check(
+      "impact_findings_rel_type_chk",
+      sql`${table.relationshipType} IN ('direct', 'indirect', 'uncertain')`,
+    ),
+    check(
+      "impact_findings_severity_chk",
+      sql`${table.severity} IN ('critical', 'high', 'medium', 'low')`,
     ),
     check(
       "impact_findings_review_status_chk",
@@ -968,6 +1037,8 @@ export const impactFindings = pgTable(
       "impact_findings_confidence_chk",
       sql`${table.confidence} IS NULL OR (${table.confidence} >= 0 AND ${table.confidence} <= 1)`,
     ),
+    check("impact_findings_version_chk", sql`${table.version} >= 1`),
+    check("impact_findings_finding_ver_chk", sql`${table.findingVersion} >= 1`),
     check("impact_findings_fingerprint_chk", sql`${table.findingFingerprint} ~ '^[0-9a-f]{64}$'`),
   ],
 );
@@ -979,25 +1050,35 @@ export const impactReviewDecisions = pgTable(
   "impact_review_decisions",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull().default("default"),
     analysisId: uuid("analysis_id")
       .notNull()
       .references(() => changeAnalyses.id, { onDelete: "cascade" }),
     findingId: uuid("finding_id")
       .notNull()
       .references(() => impactFindings.id, { onDelete: "cascade" }),
+    action: text("action").notNull().default("approve"),
     previousStatus: text("previous_status").notNull(),
     newStatus: text("new_status").notNull(),
     decisionNote: text("decision_note"),
     reviewerIdentity: text("reviewer_identity").notNull(),
+    findingVersion: integer("finding_version").notNull().default(1),
+    evidenceSnapshot: jsonb("evidence_snapshot").$type<ReviewEvidenceAuditSnapshot | null>(),
+    idempotencyKey: text("idempotency_key"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     index("impact_review_decisions_finding_idx").on(table.findingId, table.createdAt.desc()),
+    uniqueIndex("impact_review_decisions_finding_idemp_uq")
+      .on(table.findingId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    check("impact_review_action_chk", sql`${table.action} IN ('approve', 'reject')`),
     check(
       "impact_review_prev_status_chk",
       sql`${table.previousStatus} IN ('proposed', 'approved', 'rejected')`,
     ),
     check("impact_review_new_status_chk", sql`${table.newStatus} IN ('approved', 'rejected')`),
+    check("impact_review_finding_ver_chk", sql`${table.findingVersion} >= 1`),
   ],
 );
 
