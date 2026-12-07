@@ -1,10 +1,12 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
   boolean,
   check,
+  customType,
   foreignKey,
+  halfvec,
   index,
   integer,
   jsonb,
@@ -16,6 +18,12 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+
+const tsvector = customType<{ data: string }>({
+  dataType() {
+    return "tsvector";
+  },
+});
 
 export const ALLOWED_DOCUMENT_MIME_TYPES = [
   "application/pdf",
@@ -112,6 +120,43 @@ export const EXTRACTION_SECTION_OUTCOMES = [
   "incomplete_input",
 ] as const;
 export const CLAIM_REJECTION_STAGES = ["evidence_verification", "quality_validation"] as const;
+export const KNOWLEDGE_ENTITY_TYPES = [
+  "organization",
+  "team",
+  "role",
+  "process",
+  "policy",
+  "document",
+  "regulatory_authority",
+  "product_service",
+  "domain_entity",
+] as const;
+export const KNOWLEDGE_RELATION_TYPES = [
+  "governs",
+  "applies_to",
+  "owned_by",
+  "enforced_by",
+  "affects_process",
+  "affects_team",
+  "belongs_to_document",
+  "supersedes_document",
+  "supersedes_claim",
+  "contradicts_claim",
+  "supported_by_evidence",
+] as const;
+export const KNOWLEDGE_RELATIONSHIP_STATUSES = [
+  "proposed",
+  "confirmed",
+  "rejected",
+  "superseded",
+] as const;
+export const CLAIM_TEMPORAL_STATUSES = [
+  "current",
+  "historical",
+  "superseded",
+  "future",
+  "unverified",
+] as const;
 
 export type DocumentMimeType = (typeof ALLOWED_DOCUMENT_MIME_TYPES)[number];
 export type DocumentStatus = (typeof DOCUMENT_STATUSES)[number];
@@ -131,6 +176,10 @@ export type ChangeSignificanceLevel = (typeof CHANGE_SIGNIFICANCE_LEVELS)[number
 export type ImpactClassification = (typeof IMPACT_CLASSIFICATIONS)[number];
 export type ExtractionSectionOutcome = (typeof EXTRACTION_SECTION_OUTCOMES)[number];
 export type ClaimRejectionStage = (typeof CLAIM_REJECTION_STAGES)[number];
+export type KnowledgeEntityType = (typeof KNOWLEDGE_ENTITY_TYPES)[number];
+export type KnowledgeRelationType = (typeof KNOWLEDGE_RELATION_TYPES)[number];
+export type KnowledgeRelationshipStatus = (typeof KNOWLEDGE_RELATIONSHIP_STATUSES)[number];
+export type ClaimTemporalStatus = (typeof CLAIM_TEMPORAL_STATUSES)[number];
 
 export interface RejectedEvidenceCheckSnapshot {
   sectionId: string;
@@ -219,6 +268,7 @@ export const documents = pgTable(
   "documents",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull().default("default"),
     logicalDocumentId: uuid("logical_document_id").references(() => logicalDocuments.id, {
       onDelete: "set null",
     }),
@@ -252,6 +302,7 @@ export const documents = pgTable(
       .on(table.logicalDocumentId, table.versionNumber)
       .where(sql`${table.logicalDocumentId} IS NOT NULL`),
     index("documents_logical_doc_idx").on(table.logicalDocumentId, table.versionNumber),
+    index("documents_org_id_idx").on(table.organizationId, table.createdAt.desc()),
     index("documents_created_at_idx").on(table.createdAt.desc()),
     index("documents_status_idx").on(table.status),
     check("documents_version_number_chk", sql`${table.versionNumber} >= 1`),
@@ -488,6 +539,7 @@ export const claims = pgTable(
     documentId: uuid("document_id")
       .notNull()
       .references(() => documents.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id").notNull().default("default"),
     parseAttemptId: uuid("parse_attempt_id").notNull(),
     extractionRunId: uuid("extraction_run_id").notNull(),
     category: text("category").notNull(),
@@ -510,6 +562,21 @@ export const claims = pgTable(
     reviewedBy: text("reviewed_by"),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     isActive: boolean("is_active").notNull().default(true),
+    validFrom: timestamp("valid_from", { withTimezone: true }),
+    validUntil: timestamp("valid_until", { withTimezone: true }),
+    observedAt: timestamp("observed_at", { withTimezone: true }).defaultNow().notNull(),
+    supersededAt: timestamp("superseded_at", { withTimezone: true }),
+    supersededByClaimId: uuid("superseded_by_claim_id").references((): AnyPgColumn => claims.id, {
+      onDelete: "set null",
+    }),
+    temporalStatus: text("temporal_status").notNull().default("current"),
+    embeddingContentHash: text("embedding_content_hash"),
+    embeddingModel: text("embedding_model"),
+    embedding: halfvec("embedding", { dimensions: 1536 }),
+    searchTsv: tsvector("search_tsv").generatedAlwaysAs(
+      (): SQL =>
+        sql`to_tsvector('english', coalesce(${claims.subject}, '') || ' ' || coalesce(${claims.predicate}, '') || ' ' || coalesce(${claims.objectValue}, '') || ' ' || coalesce(${claims.claimStatement}, '') || ' ' || coalesce(${claims.sourceSection}, ''))`,
+    ),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -525,6 +592,14 @@ export const claims = pgTable(
     index("claims_review_status_idx").on(table.reviewStatus, table.createdAt.desc()),
     index("claims_active_idx").on(table.isActive, table.reviewStatus),
     index("claims_validation_status_idx").on(table.validationStatus, table.isActive),
+    index("claims_org_temporal_idx").on(table.organizationId, table.temporalStatus, table.isActive),
+    index("claims_superseded_by_idx").on(table.supersededByClaimId),
+    index("claims_search_tsv_gin_idx").using("gin", table.searchTsv),
+    index("claims_embedding_hnsw_idx").using("hnsw", table.embedding.op("halfvec_cosine_ops")),
+    check(
+      "claims_temporal_status_chk",
+      sql`${table.temporalStatus} IN ('current', 'historical', 'superseded', 'future', 'unverified')`,
+    ),
     check(
       "claims_category_chk",
       sql`${table.category} IN ('requirement', 'prohibition', 'permission', 'definition', 'deadline', 'condition_exception', 'procedure', 'penalty_consequence', 'policy', 'amendment_change', 'informational_statement', 'business_rule', 'responsibility')`,
@@ -720,6 +795,9 @@ export const changeAnalyses = pgTable(
     modelName: text("model_name").notNull(),
     comparisonSignature: text("comparison_signature").notNull(),
     changesDetectedCount: integer("changes_detected_count"),
+    unchangedCount: integer("unchanged_count"),
+    contradictionsCount: integer("contradictions_count"),
+    supersessionsCount: integer("supersessions_count"),
     findingsCount: integer("findings_count"),
     errorCode: text("error_code"),
     errorCategory: text("error_category"),
@@ -1071,3 +1149,162 @@ export const rejectedClaimCandidates = pgTable(
 
 export type RejectedClaimCandidateRow = typeof rejectedClaimCandidates.$inferSelect;
 export type NewRejectedClaimCandidateRow = typeof rejectedClaimCandidates.$inferInsert;
+
+/**
+ * Normalized organizational, regulatory, process, team, role, policy, and domain entities.
+ * Resolved canonically per organization scope via normalized names and aliases.
+ */
+export const knowledgeEntities = pgTable(
+  "knowledge_entities",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull().default("default"),
+    entityType: text("entity_type").notNull(),
+    canonicalName: text("canonical_name").notNull(),
+    normalizedName: text("normalized_name").notNull(),
+    description: text("description"),
+    sourceDocumentId: uuid("source_document_id").references(() => documents.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("knowledge_entities_org_type_norm_uq").on(
+      table.organizationId,
+      table.entityType,
+      table.normalizedName,
+    ),
+    index("knowledge_entities_org_type_idx").on(table.organizationId, table.entityType),
+    check(
+      "knowledge_entities_type_chk",
+      sql`${table.entityType} IN ('organization', 'team', 'role', 'process', 'policy', 'document', 'regulatory_authority', 'product_service', 'domain_entity')`,
+    ),
+  ],
+);
+
+export type KnowledgeEntityRow = typeof knowledgeEntities.$inferSelect;
+export type NewKnowledgeEntityRow = typeof knowledgeEntities.$inferInsert;
+
+/**
+ * Known surface-form aliases pointing to canonical organizational entities for deterministic resolution.
+ */
+export const knowledgeEntityAliases = pgTable(
+  "knowledge_entity_aliases",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull().default("default"),
+    entityId: uuid("entity_id")
+      .notNull()
+      .references(() => knowledgeEntities.id, { onDelete: "cascade" }),
+    alias: text("alias").notNull(),
+    normalizedAlias: text("normalized_alias").notNull(),
+    source: text("source").notNull().default("extracted"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("knowledge_entity_aliases_org_norm_entity_uq").on(
+      table.organizationId,
+      table.normalizedAlias,
+      table.entityId,
+    ),
+    index("knowledge_entity_aliases_org_norm_idx").on(table.organizationId, table.normalizedAlias),
+    check("knowledge_entity_aliases_source_chk", sql`${table.source} IN ('extracted', 'manual')`),
+  ],
+);
+
+export type KnowledgeEntityAliasRow = typeof knowledgeEntityAliases.$inferSelect;
+export type NewKnowledgeEntityAliasRow = typeof knowledgeEntityAliases.$inferInsert;
+
+/**
+ * Typed organizational, temporal, supersession, contradiction, and evidence provenance relationships.
+ * AI-detected contradictions and consequential relationships remain `proposed` until human review.
+ */
+export const knowledgeRelationships = pgTable(
+  "knowledge_relationships",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull().default("default"),
+    relationType: text("relation_type").notNull(),
+    sourceEntityId: uuid("source_entity_id").references(() => knowledgeEntities.id, {
+      onDelete: "cascade",
+    }),
+    targetEntityId: uuid("target_entity_id").references(() => knowledgeEntities.id, {
+      onDelete: "cascade",
+    }),
+    sourceClaimId: uuid("source_claim_id").references(() => claims.id, { onDelete: "cascade" }),
+    targetClaimId: uuid("target_claim_id").references(() => claims.id, { onDelete: "cascade" }),
+    sourceDocumentId: uuid("source_document_id").references(() => documents.id, {
+      onDelete: "cascade",
+    }),
+    targetDocumentId: uuid("target_document_id").references(() => documents.id, {
+      onDelete: "cascade",
+    }),
+    evidenceId: uuid("evidence_id").references(() => claimEvidence.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("proposed"),
+    confidence: real("confidence"),
+    rationale: text("rationale"),
+    documentId: uuid("document_id").references(() => documents.id, { onDelete: "cascade" }),
+    documentVersionNumber: integer("document_version_number"),
+    extractionRunId: uuid("extraction_run_id").references(() => extractionRuns.id, {
+      onDelete: "set null",
+    }),
+    changeAnalysisId: uuid("change_analysis_id").references(() => changeAnalyses.id, {
+      onDelete: "set null",
+    }),
+    sectionId: uuid("section_id").references(() => documentSections.id, { onDelete: "set null" }),
+    pageNo: integer("page_no"),
+    verbatimQuote: text("verbatim_quote"),
+    charStart: integer("char_start"),
+    charEnd: integer("char_end"),
+    anchor: jsonb("anchor").$type<EvidenceAnchor | null>(),
+    relationshipFingerprint: text("relationship_fingerprint").notNull(),
+    validFrom: timestamp("valid_from", { withTimezone: true }),
+    validUntil: timestamp("valid_until", { withTimezone: true }),
+    observedAt: timestamp("observed_at", { withTimezone: true }).defaultNow().notNull(),
+    supersededAt: timestamp("superseded_at", { withTimezone: true }),
+    reviewedBy: text("reviewed_by"),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("knowledge_relationships_org_fp_uq").on(
+      table.organizationId,
+      table.relationshipFingerprint,
+    ),
+    index("knowledge_relationships_org_type_status_idx").on(
+      table.organizationId,
+      table.relationType,
+      table.status,
+    ),
+    index("knowledge_relationships_src_claim_idx").on(table.sourceClaimId),
+    index("knowledge_relationships_tgt_claim_idx").on(table.targetClaimId),
+    index("knowledge_relationships_src_entity_idx").on(table.sourceEntityId),
+    index("knowledge_relationships_tgt_entity_idx").on(table.targetEntityId),
+    index("knowledge_relationships_doc_idx").on(table.documentId),
+    check(
+      "knowledge_relationships_type_chk",
+      sql`${table.relationType} IN ('governs', 'applies_to', 'owned_by', 'enforced_by', 'affects_process', 'affects_team', 'belongs_to_document', 'supersedes_document', 'supersedes_claim', 'contradicts_claim', 'supported_by_evidence')`,
+    ),
+    check(
+      "knowledge_relationships_status_chk",
+      sql`${table.status} IN ('proposed', 'confirmed', 'rejected', 'superseded')`,
+    ),
+    check(
+      "knowledge_relationships_endpoints_chk",
+      sql`(${table.sourceEntityId} IS NOT NULL OR ${table.sourceClaimId} IS NOT NULL OR ${table.sourceDocumentId} IS NOT NULL) AND (${table.targetEntityId} IS NOT NULL OR ${table.targetClaimId} IS NOT NULL OR ${table.targetDocumentId} IS NOT NULL OR ${table.evidenceId} IS NOT NULL)`,
+    ),
+    check(
+      "knowledge_relationships_confidence_chk",
+      sql`${table.confidence} IS NULL OR (${table.confidence} >= 0 AND ${table.confidence} <= 1)`,
+    ),
+    check(
+      "knowledge_relationships_fp_chk",
+      sql`${table.relationshipFingerprint} ~ '^[0-9a-f]{64}$'`,
+    ),
+  ],
+);
+
+export type KnowledgeRelationshipRow = typeof knowledgeRelationships.$inferSelect;
+export type NewKnowledgeRelationshipRow = typeof knowledgeRelationships.$inferInsert;

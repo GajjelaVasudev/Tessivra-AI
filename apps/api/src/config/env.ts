@@ -50,6 +50,12 @@ const EnvSchema = z
       .trim()
       .min(1, "GEMINI_MODEL must not be empty")
       .default("gemini-3.5-flash-lite"),
+    GEMINI_EMBEDDING_MODEL: z
+      .string()
+      .trim()
+      .min(1, "GEMINI_EMBEDDING_MODEL must not be empty")
+      .default("gemini-embedding-001"),
+    GEMINI_EMBEDDING_DIMENSIONS: z.coerce.number().int().min(128).max(3072).default(1536),
     GEMINI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(60000),
     GEMINI_MAX_INPUT_TOKENS: z.coerce.number().int().min(256).max(1000000).default(32000),
     GEMINI_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(65536).default(8192),
