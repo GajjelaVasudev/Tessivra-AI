@@ -476,7 +476,8 @@ export function buildOpenApiDocument(version: string) {
       "/api/changes/{analysisId}/findings": {
         get: {
           operationId: "listAnalysisFindings",
-          summary: "List organizational impact findings for a change analysis",
+          summary:
+            "List organizational impact findings for a change analysis with category, severity, directness, document, and status filters",
           tags: ["Changes & Impact"],
           parameters: [
             {
@@ -485,15 +486,86 @@ export function buildOpenApiDocument(version: string) {
               required: true,
               schema: { type: "string", format: "uuid" },
             },
+            { name: "organizationId", in: "query", required: false, schema: { type: "string" } },
+            {
+              name: "documentId",
+              in: "query",
+              required: false,
+              schema: { type: "string", format: "uuid" },
+            },
+            { name: "impactCategory", in: "query", required: false, schema: { type: "string" } },
+            { name: "classification", in: "query", required: false, schema: { type: "string" } },
+            {
+              name: "relationshipType",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["direct", "indirect", "uncertain"] },
+            },
+            {
+              name: "severity",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["critical", "high", "medium", "low"] },
+            },
+            {
+              name: "reviewStatus",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["proposed", "approved", "rejected"] },
+            },
           ],
           responses: { "200": { description: "Impact findings list" } },
+        },
+      },
+      "/api/impact-findings": {
+        get: {
+          operationId: "listAllImpactFindings",
+          summary:
+            "List organizational impact findings across policy change analyses filtered by document, category, severity, relationship directness, and review status",
+          tags: ["Changes & Impact"],
+          parameters: [
+            { name: "organizationId", in: "query", required: false, schema: { type: "string" } },
+            {
+              name: "analysisId",
+              in: "query",
+              required: false,
+              schema: { type: "string", format: "uuid" },
+            },
+            {
+              name: "documentId",
+              in: "query",
+              required: false,
+              schema: { type: "string", format: "uuid" },
+            },
+            { name: "impactCategory", in: "query", required: false, schema: { type: "string" } },
+            { name: "classification", in: "query", required: false, schema: { type: "string" } },
+            {
+              name: "relationshipType",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["direct", "indirect", "uncertain"] },
+            },
+            {
+              name: "severity",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["critical", "high", "medium", "low"] },
+            },
+            {
+              name: "reviewStatus",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["proposed", "approved", "rejected"] },
+            },
+          ],
+          responses: { "200": { description: "Filtered impact findings" } },
         },
       },
       "/api/impact-findings/{findingId}/approve": {
         post: {
           operationId: "approveImpactFinding",
           summary:
-            "Approve an organizational impact finding with reviewer identity and optional note",
+            "Approve an organizational impact finding with optimistic version lock, idempotencyKey retry safety, and append-only audit snapshot",
           tags: ["Changes & Impact"],
           parameters: [
             {
@@ -506,6 +578,7 @@ export function buildOpenApiDocument(version: string) {
           responses: {
             "200": { description: "Finding approved and audit decision recorded" },
             "404": { description: "Impact finding not found" },
+            "409": { description: "Concurrent version conflict or duplicate transition" },
           },
         },
       },
@@ -513,7 +586,7 @@ export function buildOpenApiDocument(version: string) {
         post: {
           operationId: "rejectImpactFinding",
           summary:
-            "Reject an organizational impact finding with reviewer identity and optional note",
+            "Reject an organizational impact finding with optimistic version lock, idempotencyKey retry safety, and append-only audit snapshot",
           tags: ["Changes & Impact"],
           parameters: [
             {
@@ -526,6 +599,7 @@ export function buildOpenApiDocument(version: string) {
           responses: {
             "200": { description: "Finding rejected and audit decision recorded" },
             "404": { description: "Impact finding not found" },
+            "409": { description: "Concurrent version conflict or duplicate transition" },
           },
         },
       },

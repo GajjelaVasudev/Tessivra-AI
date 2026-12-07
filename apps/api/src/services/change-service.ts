@@ -3,13 +3,14 @@ import type {
   ChangeAnalysisDetailRecord,
   ChangeAnalysisRepository,
   ImpactFindingDetailRecord,
+  ImpactFindingsFilter,
 } from "../db/change-repository.js";
 import type {
   ClaimChangeRow,
-  ClaimReviewStatus,
+  ConfidenceFactorsSnapshot,
   EvidenceSnapshot,
-  ImpactClassification,
   ImpactReviewDecisionRow,
+  ReviewEvidenceAuditSnapshot,
 } from "../db/schema.js";
 import type { ChangeAnalysisQueue } from "../jobs/change-queue.js";
 import { AppError } from "../middleware/error-handler.js";
@@ -37,30 +38,50 @@ export interface ClaimChangeDto {
 
 export interface ImpactReviewDecisionDto {
   id: string;
+  organizationId: string;
+  action: string;
   previousStatus: string;
   newStatus: string;
   decisionNote: string | null;
   reviewerIdentity: string;
+  findingVersion: number;
+  evidenceSnapshot: ReviewEvidenceAuditSnapshot | null;
+  idempotencyKey: string | null;
   createdAt: string;
 }
 
 export interface ImpactFindingDto {
   id: string;
+  organizationId: string;
   analysisId: string;
   claimChangeId: string;
+  changedClaimId: string | null;
   affectedDocumentId: string;
   affectedDocumentFilename: string;
   affectedClaimId: string;
   affectedClaimStatement: string | null;
   impactClassification: string;
+  impactCategory: string;
+  relationshipType: string;
+  relationshipExplanation: string;
+  previousRuleSummary: string | null;
+  revisedRuleSummary: string | null;
   affectedTeams: string[];
   affectedProcesses: string[];
+  matchedEntityIds: string[];
   reason: string;
   recommendedAction: string;
   previousPolicyEvidence: EvidenceSnapshot[];
   updatedPolicyEvidence: EvidenceSnapshot[];
   affectedDocumentEvidence: EvidenceSnapshot[];
   confidence: number | null;
+  confidenceRationale: string | null;
+  confidenceFactors: ConfidenceFactorsSnapshot | null;
+  severity: string;
+  severityRationale: string | null;
+  findingVersion: number;
+  previousFindingId: string | null;
+  version: number;
   reviewStatus: string;
   reviewedBy: string | null;
   reviewedAt: string | null;
@@ -71,6 +92,7 @@ export interface ImpactFindingDto {
 
 export interface ChangeAnalysisDto {
   id: string;
+  organizationId: string;
   logicalDocumentId: string | null;
   previousDocumentId: string;
   newDocumentId: string;
@@ -126,10 +148,15 @@ export function toClaimChangeDto(row: ClaimChangeRow): ClaimChangeDto {
 export function toImpactDecisionDto(row: ImpactReviewDecisionRow): ImpactReviewDecisionDto {
   return {
     id: row.id,
+    organizationId: row.organizationId,
+    action: row.action,
     previousStatus: row.previousStatus,
     newStatus: row.newStatus,
     decisionNote: row.decisionNote,
     reviewerIdentity: row.reviewerIdentity,
+    findingVersion: row.findingVersion,
+    evidenceSnapshot: row.evidenceSnapshot,
+    idempotencyKey: row.idempotencyKey,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -137,21 +164,36 @@ export function toImpactDecisionDto(row: ImpactReviewDecisionRow): ImpactReviewD
 export function toImpactFindingDto(record: ImpactFindingDetailRecord): ImpactFindingDto {
   return {
     id: record.finding.id,
+    organizationId: record.finding.organizationId,
     analysisId: record.finding.analysisId,
     claimChangeId: record.finding.claimChangeId,
+    changedClaimId: record.finding.changedClaimId,
     affectedDocumentId: record.finding.affectedDocumentId,
     affectedDocumentFilename: record.affectedDocumentFilename,
     affectedClaimId: record.finding.affectedClaimId,
     affectedClaimStatement: record.affectedClaimStatement,
     impactClassification: record.finding.impactClassification,
+    impactCategory: record.finding.impactCategory,
+    relationshipType: record.finding.relationshipType,
+    relationshipExplanation: record.finding.relationshipExplanation,
+    previousRuleSummary: record.finding.previousRuleSummary,
+    revisedRuleSummary: record.finding.revisedRuleSummary,
     affectedTeams: record.finding.affectedTeams,
     affectedProcesses: record.finding.affectedProcesses,
+    matchedEntityIds: record.finding.matchedEntityIds,
     reason: record.finding.reason,
     recommendedAction: record.finding.recommendedAction,
     previousPolicyEvidence: record.finding.previousPolicyEvidence,
     updatedPolicyEvidence: record.finding.updatedPolicyEvidence,
     affectedDocumentEvidence: record.finding.affectedDocumentEvidence,
     confidence: record.finding.confidence,
+    confidenceRationale: record.finding.confidenceRationale,
+    confidenceFactors: record.finding.confidenceFactors,
+    severity: record.finding.severity,
+    severityRationale: record.finding.severityRationale,
+    findingVersion: record.finding.findingVersion,
+    previousFindingId: record.finding.previousFindingId,
+    version: record.finding.version,
     reviewStatus: record.finding.reviewStatus,
     reviewedBy: record.finding.reviewedBy,
     reviewedAt: record.finding.reviewedAt ? record.finding.reviewedAt.toISOString() : null,
@@ -164,6 +206,7 @@ export function toImpactFindingDto(record: ImpactFindingDetailRecord): ImpactFin
 export function toChangeAnalysisDto(record: ChangeAnalysisDetailRecord): ChangeAnalysisDto {
   return {
     id: record.analysis.id,
+    organizationId: record.analysis.organizationId,
     logicalDocumentId: record.analysis.logicalDocumentId,
     previousDocumentId: record.analysis.previousDocumentId,
     newDocumentId: record.analysis.newDocumentId,
@@ -262,13 +305,16 @@ export class ChangeAnalysisService {
     return { skipped: false, analysis: toChangeAnalysisDto(hydrated) };
   }
 
-  async listAnalyses(filter?: { logicalDocumentId?: string }): Promise<ChangeAnalysisDto[]> {
+  async listAnalyses(filter?: {
+    logicalDocumentId?: string;
+    organizationId?: string;
+  }): Promise<ChangeAnalysisDto[]> {
     const records = await this.repository.listAnalyses(filter);
     return records.map(toChangeAnalysisDto);
   }
 
-  async getAnalysisById(analysisId: string): Promise<ChangeAnalysisDto> {
-    const record = await this.repository.getAnalysisById(analysisId);
+  async getAnalysisById(analysisId: string, organizationId?: string): Promise<ChangeAnalysisDto> {
+    const record = await this.repository.getAnalysisById(analysisId, organizationId);
     if (!record) {
       throw new AppError(404, "CHANGE_ANALYSIS_NOT_FOUND", "Policy change analysis not found");
     }
@@ -277,11 +323,37 @@ export class ChangeAnalysisService {
 
   async listFindings(
     analysisId: string,
-    filter?: { classification?: ImpactClassification; reviewStatus?: ClaimReviewStatus },
+    filter?: ImpactFindingsFilter,
   ): Promise<ImpactFindingDto[]> {
-    await this.getAnalysisById(analysisId);
+    await this.getAnalysisById(analysisId, filter?.organizationId);
     const records = await this.repository.listFindings(analysisId, filter);
     return records.map(toImpactFindingDto);
+  }
+
+  async listAllFindings(
+    filter?: ImpactFindingsFilter & { analysisId?: string; limit?: number; offset?: number },
+  ): Promise<{ items: ImpactFindingDto[]; total: number }> {
+    if (this.repository.listAllFindings) {
+      const res = await this.repository.listAllFindings(filter);
+      return {
+        items: res.items.map(toImpactFindingDto),
+        total: res.total,
+      };
+    }
+    if (filter?.analysisId) {
+      const items = await this.listFindings(filter.analysisId, filter);
+      return { items, total: items.length };
+    }
+    const analyses = await this.listAnalyses(
+      filter?.organizationId ? { organizationId: filter.organizationId } : undefined,
+    );
+    const all = (
+      await Promise.all(analyses.map((a) => this.repository.listFindings(a.id, filter)))
+    ).flat();
+    return {
+      items: all.map(toImpactFindingDto),
+      total: all.length,
+    };
   }
 
   async reviewFinding(input: {
@@ -289,7 +361,11 @@ export class ChangeAnalysisService {
     decision: "approved" | "rejected";
     reviewerIdentity?: string;
     decisionNote?: string;
+    idempotencyKey?: string;
+    expectedVersion?: number;
+    organizationId?: string;
   }): Promise<ImpactFindingDto> {
+    // Provisional caller-supplied reviewerIdentity & organizationId; session-enforced RBAC/RLS pending Better Auth.
     const reviewerIdentity = input.reviewerIdentity?.trim() || "local-reviewer";
     const trimmedNote = input.decisionNote?.trim();
     const updated = await this.repository.decideFindingReview({
@@ -297,6 +373,9 @@ export class ChangeAnalysisService {
       newStatus: input.decision,
       reviewerIdentity,
       ...(trimmedNote ? { decisionNote: trimmedNote } : {}),
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+      ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
+      ...(input.organizationId ? { organizationId: input.organizationId } : {}),
     });
     if (!updated) {
       throw new AppError(404, "IMPACT_FINDING_NOT_FOUND", "Impact finding not found");
@@ -304,8 +383,11 @@ export class ChangeAnalysisService {
     return toImpactFindingDto(updated);
   }
 
-  async getFindingDecisions(findingId: string): Promise<ImpactReviewDecisionDto[]> {
-    const decisions = await this.repository.getFindingDecisions(findingId);
+  async getFindingDecisions(
+    findingId: string,
+    organizationId?: string,
+  ): Promise<ImpactReviewDecisionDto[]> {
+    const decisions = await this.repository.getFindingDecisions(findingId, organizationId);
     if (!decisions) {
       throw new AppError(404, "IMPACT_FINDING_NOT_FOUND", "Impact finding not found");
     }

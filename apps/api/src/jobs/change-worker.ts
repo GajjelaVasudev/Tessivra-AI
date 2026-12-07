@@ -87,6 +87,9 @@ export class PolicyChangeAnalysisWorker {
       const findings = analyzeOrganizationalImpact({
         changes: detected.changes,
         candidateDocuments: claim.candidateDocuments,
+        previousClaims: claim.previousClaims,
+        newClaims: claim.newClaims,
+        knowledgeGraph: claim.knowledgeGraph,
       });
 
       const supersededIds = new Set(

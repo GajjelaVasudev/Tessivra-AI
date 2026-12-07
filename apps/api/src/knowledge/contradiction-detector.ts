@@ -39,7 +39,7 @@ const SCOPE_MARKERS: Array<{ pattern: RegExp; key: string }> = [
   { pattern: /\brefund\b|\breturns?\b/i, key: "scope:refunds" },
 ];
 
-function extractDisjointMarkers(text: string): {
+export function extractDisjointMarkers(text: string): {
   jurisdictions: Set<string>;
   scopes: Set<string>;
 } {
@@ -54,12 +54,19 @@ function extractDisjointMarkers(text: string): {
   return { jurisdictions, scopes };
 }
 
-function setsHaveNonEmptyDisjointValues(a: Set<string>, b: Set<string>): boolean {
+export function setsHaveNonEmptyDisjointValues(a: Set<string>, b: Set<string>): boolean {
   if (a.size === 0 || b.size === 0) return false;
   for (const val of a) {
     if (b.has(val)) return false;
   }
   return true;
+}
+
+export function isExceptionClaim(rec: ClaimDetailRecord): boolean {
+  return (
+    rec.claim.category === "condition_exception" ||
+    /^(?:except|unless|provided that|does not apply)\b/i.test(rec.claim.claimStatement.trim())
+  );
 }
 
 function claimCombinedText(rec: ClaimDetailRecord): string {
@@ -123,9 +130,7 @@ export function detectActiveContradictions(input: {
       rec,
       sig: extractRuleSignals(rec),
       markers: extractDisjointMarkers(text),
-      isException:
-        rec.claim.category === "condition_exception" ||
-        /^(?:except|unless|provided that|does not apply)\b/i.test(rec.claim.claimStatement.trim()),
+      isException: isExceptionClaim(rec),
     };
   });
 
