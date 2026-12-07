@@ -1,0 +1,41 @@
+{
+  "name": "tessivra-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tessivra AI — Organizational Change Impact Intelligence Platform",
+  "workspaces": [
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,green \"npm run dev --workspace=@tessivra/api\" \"npm run dev --workspace=@tessivra/web\"",
+    "dev:api": "npm run dev --workspace=@tessivra/api",
+    "dev:web": "npm run dev --workspace=@tessivra/web",
+    "build": "npm run build --workspace=@tessivra/api && npm run build --workspace=@tessivra/web",
+    "typecheck": "npm run typecheck --workspace=@tessivra/api && npm run typecheck --workspace=@tessivra/web",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "db:generate": "npm run db:generate --workspace=@tessivra/api",
+    "db:migrate": "npm run db:migrate --workspace=@tessivra/api",
+    "db:up": "docker compose up -d postgres",
+    "db:down": "docker compose down"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.33.0",
+    "concurrently": "^9.2.0",
+    "eslint": "^9.33.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "eslint-plugin-react-refresh": "^0.4.20",
+    "globals": "^16.0.0",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.39.0",
+    "vitest": "^3.2.4"
+  }
+}

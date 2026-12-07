@@ -1,0 +1,10 @@
+node_modules
+dist
+build
+coverage
+docs
+apps/api/drizzle
+package-lock.json
+services/docling/.venv
+services/docling/__pycache__
+services/docling/.pytest_cache

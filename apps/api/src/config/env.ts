@@ -1,0 +1,109 @@
+import path from "node:path";
+import { config as loadDotenv } from "dotenv";
+import { z } from "zod";
+import { parseCustomModelPricing, type ModelPricingRate } from "../ai/gemini-pricing.js";
+
+export const DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MiB strict cap
+const WORKSPACE_ROOT = path.resolve(import.meta.dirname, "../../../..");
+
+export const GEMINI_MODES = ["mock", "disabled", "live"] as const;
+export type GeminiMode = (typeof GEMINI_MODES)[number];
+
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    CORS_ORIGIN: z.url("CORS_ORIGIN must be a valid URL").default("http://localhost:5173"),
+    LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+    DATABASE_URL: z
+      .string()
+      .min(1, "DATABASE_URL is required")
+      .refine(
+        (val) => val.startsWith("postgres://") || val.startsWith("postgresql://"),
+        "DATABASE_URL must use postgres:// or postgresql:// scheme",
+      ),
+    UPLOAD_STORAGE_DIR: z
+      .string()
+      .trim()
+      .min(1, "UPLOAD_STORAGE_DIR must not be empty")
+      .default("./data/uploads"),
+    MAX_UPLOAD_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(DEFAULT_MAX_UPLOAD_BYTES)
+      .default(DEFAULT_MAX_UPLOAD_BYTES),
+    DOCLING_BASE_URL: z
+      .url("DOCLING_BASE_URL must be a valid URL")
+      .default("http://127.0.0.1:8001"),
+    DOCLING_INTERNAL_TOKEN: z
+      .string()
+      .trim()
+      .min(16, "DOCLING_INTERNAL_TOKEN must be at least 16 characters")
+      .default("tessivra_internal_docling_dev_change_me"),
+    DOCLING_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(120000),
+    DOCLING_MAX_PAGES: z.coerce.number().int().min(1).max(1000).default(200),
+    GEMINI_MODE: z.enum(GEMINI_MODES).default("mock"),
+    GEMINI_API_KEY: z.string().trim().optional().default(""),
+    GEMINI_MODEL: z
+      .string()
+      .trim()
+      .min(1, "GEMINI_MODEL must not be empty")
+      .default("gemini-3.5-flash-lite"),
+    GEMINI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(60000),
+    GEMINI_MAX_INPUT_TOKENS: z.coerce.number().int().min(256).max(1000000).default(32000),
+    GEMINI_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(65536).default(8192),
+    GEMINI_PRICING_JSON: z.string().trim().optional().default(""),
+  })
+  .superRefine((data, ctx) => {
+    if (data.GEMINI_MODE === "live" && data.GEMINI_API_KEY.length < 10) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["GEMINI_API_KEY"],
+        message: "GEMINI_API_KEY must be set when GEMINI_MODE=live",
+      });
+    }
+  });
+
+export type AppEnv = z.infer<typeof EnvSchema> & {
+  RESOLVED_UPLOAD_STORAGE_DIR: string;
+  GEMINI_PRICING_OVERRIDES: Record<string, ModelPricingRate>;
+};
+
+export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
+  const result = EnvSchema.safeParse(rawEnv);
+  if (!result.success) {
+    const issueSummary = result.error.issues
+      .map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid environment configuration: ${issueSummary}`);
+  }
+
+  let pricingOverrides: Record<string, ModelPricingRate> = {};
+  if (result.data.GEMINI_PRICING_JSON) {
+    pricingOverrides = parseCustomModelPricing(result.data.GEMINI_PRICING_JSON);
+  }
+
+  const resolvedStorageDir = path.isAbsolute(result.data.UPLOAD_STORAGE_DIR)
+    ? path.resolve(result.data.UPLOAD_STORAGE_DIR)
+    : path.resolve(WORKSPACE_ROOT, result.data.UPLOAD_STORAGE_DIR);
+
+  const webRoot = path.resolve(WORKSPACE_ROOT, "apps/web");
+  if (resolvedStorageDir === webRoot || resolvedStorageDir.startsWith(`${webRoot}${path.sep}`)) {
+    throw new Error(
+      "Invalid environment configuration: UPLOAD_STORAGE_DIR must be outside apps/web",
+    );
+  }
+
+  return {
+    ...result.data,
+    RESOLVED_UPLOAD_STORAGE_DIR: resolvedStorageDir,
+    GEMINI_PRICING_OVERRIDES: pricingOverrides,
+  };
+}
+
+export function loadEnv(): AppEnv {
+  // Load workspace root .env when running locally without overriding injected process env
+  loadDotenv({ path: path.resolve(WORKSPACE_ROOT, ".env"), quiet: true });
+  return parseEnv(process.env);
+}
