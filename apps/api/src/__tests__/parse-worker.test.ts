@@ -49,6 +49,7 @@ class InMemoryParseRepo implements DocumentRepository {
     const now = new Date();
     const document: DocumentRow = {
       id: crypto.randomUUID(),
+      organizationId: "default",
       filename: input.filename,
       mimeType: input.mimeType,
       sizeBytes: input.sizeBytes,

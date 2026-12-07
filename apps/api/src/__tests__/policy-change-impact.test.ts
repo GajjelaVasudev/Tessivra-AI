@@ -61,6 +61,7 @@ function makeDoc(overrides: Partial<DocumentRow> = {}): DocumentRow {
   const now = new Date();
   return {
     id,
+    organizationId: "default",
     filename: "policy.txt",
     mimeType: "text/plain",
     sizeBytes: 256,
@@ -125,6 +126,17 @@ function makeClaimDetail(input: {
     reviewedBy: null,
     reviewedAt: null,
     isActive: true,
+    temporalStatus: "current",
+    validFrom: null,
+    validUntil: null,
+    observedAt: now,
+    supersededAt: null,
+    supersededByClaimId: null,
+    embeddingContentHash: null,
+    embeddingModel: null,
+    embedding: null,
+    searchTsv: "",
+    organizationId: "default",
     createdAt: now,
     updatedAt: now,
   };
@@ -432,6 +444,9 @@ class InMemoryChangeRepository implements ChangeAnalysisRepository {
         .update(`${prev.id}:${next.id}`)
         .digest("hex"),
       changesDetectedCount: null,
+      unchangedCount: null,
+      contradictionsCount: null,
+      supersessionsCount: null,
       findingsCount: null,
       errorCode: null,
       errorCategory: null,

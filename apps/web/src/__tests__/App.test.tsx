@@ -195,6 +195,180 @@ function mockBaseFetch(docs: Array<Record<string, unknown>> = []) {
       );
     }
 
+    if (url.includes("/api/knowledge/relationships/") && url.endsWith("/approve")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            relationship: {
+              id: "rel-c-1",
+              organizationId: "default",
+              relationType: "contradicts_claim",
+              status: "confirmed",
+              confidence: 0.92,
+              rationale: "Conflicting numeric deadline (14 vs 7).",
+              sourceClaimId: "c-v2",
+              sourceClaimStatement: "Customers may request refunds within 14 days.",
+              targetClaimId: "c-faq",
+              targetClaimStatement: "Customer FAQ states refunds are only within 7 days.",
+              sourceDocumentId: "doc-v2",
+              sourceDocumentFilename: "refund-policy-v2.pdf",
+              targetDocumentId: "doc-faq",
+              targetDocumentFilename: "customer-faq.pdf",
+              provenance: {
+                sectionId: "s-v2",
+                pageNo: 1,
+                verbatimQuote: "Refunds are accepted up to 14 days vs 7 days in Customer FAQ.",
+                extractionRunId: "run-v2",
+                analysisId: "analysis-1",
+                evidence: [],
+              },
+              reviewedBy: "local-reviewer",
+              reviewedAt: "2026-12-05T00:00:00.000Z",
+              createdAt: "2026-12-05T00:00:00.000Z",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/knowledge/entities")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "ent-1",
+                organizationId: "default",
+                entityType: "team",
+                canonicalName: "Customer Support",
+                normalizedName: "customer support",
+                description: null,
+                aliases: ["Customer Support"],
+                relationshipCount: 2,
+                createdAt: "2026-12-05T00:00:00.000Z",
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/knowledge/relationships")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "rel-c-1",
+                organizationId: "default",
+                relationType: "contradicts_claim",
+                status: "proposed",
+                confidence: 0.92,
+                rationale: "Conflicting numeric deadline (14 vs 7).",
+                sourceClaimId: "c-v2",
+                sourceClaimStatement: "Customers may request refunds within 14 days.",
+                targetClaimId: "c-faq",
+                targetClaimStatement: "Customer FAQ states refunds are only within 7 days.",
+                sourceDocumentId: "doc-v2",
+                sourceDocumentFilename: "refund-policy-v2.pdf",
+                targetDocumentId: "doc-faq",
+                targetDocumentFilename: "customer-faq.pdf",
+                provenance: {
+                  sectionId: "s-v2",
+                  pageNo: 1,
+                  verbatimQuote: "Refunds are accepted up to 14 days vs 7 days in Customer FAQ.",
+                  extractionRunId: "run-v2",
+                  analysisId: "analysis-1",
+                  evidence: [],
+                },
+                reviewedBy: null,
+                reviewedAt: null,
+                createdAt: "2026-12-05T00:00:00.000Z",
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/knowledge/search")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                claim: {
+                  id: "claim-1",
+                  documentId: "11111111-1111-4111-8111-111111111111",
+                  documentFilename: "refund-policy.pdf",
+                  parseAttemptId: "22222222-2222-4222-8222-222222222222",
+                  extractionRunId: "run-1",
+                  category: "deadline",
+                  claimStatement: "Customers may request refunds within 7 days.",
+                  subject: "Customers",
+                  predicate: "specifies window",
+                  objectValue: "within 7 days",
+                  conditions: [],
+                  applicabilityScope: "Customers",
+                  effectiveDate: "17th May, 2021",
+                  deadlineOrDuration: "7 days",
+                  sourceSection: "Refund Eligibility",
+                  sourcePage: 1,
+                  validationStatus: "verified",
+                  validationIssues: [],
+                  confidence: 0.9,
+                  reviewStatus: "proposed",
+                  reviewedBy: null,
+                  reviewedAt: null,
+                  isActive: true,
+                  organizationId: "default",
+                  temporalStatus: "active",
+                  validFrom: "2021-05-17T00:00:00.000Z",
+                  validUntil: null,
+                  observedAt: "2026-12-05T00:00:00.000Z",
+                  supersededAt: null,
+                  supersededByClaimId: null,
+                  createdAt: "2026-12-05T00:00:00.000Z",
+                  updatedAt: "2026-12-05T00:00:00.000Z",
+                  evidence: [],
+                  decisions: [],
+                },
+                temporalStatus: "active",
+                validFrom: "2021-05-17T00:00:00.000Z",
+                validUntil: null,
+                observedAt: "2026-12-05T00:00:00.000Z",
+                supersededAt: null,
+                supersededByClaimId: null,
+                organizationId: "default",
+                score: 0.91,
+                ftsScore: 0.65,
+                vectorScore: 0.88,
+                entities: [
+                  {
+                    id: "ent-1",
+                    entityType: "team",
+                    canonicalName: "Customer Support",
+                    relationType: "affects_team",
+                    relationshipStatus: "proposed",
+                  },
+                ],
+              },
+            ],
+            total: 1,
+            limit: 20,
+            offset: 0,
+            mode: "hybrid",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
     if (url.includes("/api/claims")) {
       return Promise.resolve(
         new Response(
@@ -288,6 +462,9 @@ function mockBaseFetch(docs: Array<Record<string, unknown>> = []) {
                 aiMode: "mock",
                 modelName: "gemini-2.5-flash",
                 changesDetectedCount: 1,
+                unchangedCount: 2,
+                contradictionsCount: 1,
+                supersessionsCount: 1,
                 findingsCount: 1,
                 errorCode: null,
                 errorCategory: null,
@@ -612,6 +789,12 @@ describe("App navigation, health status, and documents page", () => {
     expect(screen.getByText(/Consumer Protection \(E-Commerce\) Rules, 2020/i)).toBeInTheDocument();
     expect(screen.getAllByText("proposed").length).toBeGreaterThanOrEqual(2);
 
+    const searchInput = screen.getByPlaceholderText(/Search knowledge/i);
+    fireEvent.change(searchInput, { target: { value: "refund window" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Search Knowledge$/i }));
+    expect(await screen.findByText(/Retrieved 1 grounded claim/i)).toBeInTheDocument();
+    expect(await screen.findByText(/team: Customer Support \(affects_team\)/i)).toBeInTheDocument();
+
     fireEvent.click(screen.getByLabelText("Approve claim claim-1"));
     expect(await screen.findByText(/Claim marked as approved/i)).toBeInTheDocument();
     expect(screen.getAllByText("approved").length).toBeGreaterThanOrEqual(2);
@@ -638,5 +821,15 @@ describe("App navigation, health status, and documents page", () => {
     fireEvent.click(screen.getByLabelText("Approve finding finding-1"));
     expect(await screen.findByText(/Finding marked as approved/i)).toBeInTheDocument();
     expect(await screen.findByText(/SOP update scheduled/i)).toBeInTheDocument();
+    expect(screen.getByText(/Unchanged: 2/i)).toBeInTheDocument();
+    expect(screen.getByText(/Superseded Claims: 1/i)).toBeInTheDocument();
+    expect(screen.getByText(/Contradictions: 1/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Detected Cross-Document Contradictions \(1\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Conflicting numeric deadline \(14 vs 7\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Confirm$/i }));
+    expect(await screen.findByText("Verified")).toBeInTheDocument();
   });
 });
