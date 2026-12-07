@@ -35,6 +35,7 @@ export interface DetectedClaimChange {
 
 export interface PolicyChangeDetectionResult {
   changes: DetectedClaimChange[];
+  unchangedCount: number;
   usageRecords: UsageTelemetryDraft[];
 }
 
@@ -366,6 +367,7 @@ export class PolicyChangeDetector {
     }
 
     const changes: DetectedClaimChange[] = [];
+    let unchangedCount = 0;
     const usageRecords: UsageTelemetryDraft[] = [];
 
     for (const { pIdx, nIdx } of pairs) {
@@ -382,6 +384,8 @@ export class PolicyChangeDetector {
 
       if (deterministic.status === "changed" && deterministic.change) {
         changes.push(deterministic.change);
+      } else if (deterministic.status === "unchanged") {
+        unchangedCount += 1;
       } else if (deterministic.status === "needs_semantic") {
         const semanticResult = await this.interpretAmbiguousPair(
           prevItem.record,
@@ -394,6 +398,8 @@ export class PolicyChangeDetector {
         }
         if (semanticResult.change) {
           changes.push(semanticResult.change);
+        } else {
+          unchangedCount += 1;
         }
       }
     }
@@ -464,7 +470,7 @@ export class PolicyChangeDetector {
       });
     }
 
-    return { changes, usageRecords };
+    return { changes, unchangedCount, usageRecords };
   }
 
   private async interpretAmbiguousPair(

@@ -86,6 +86,9 @@ export interface ChangeAnalysisRepository {
     analysisId: string;
     analysisGeneration: number;
     changes: DetectedClaimChange[];
+    unchangedCount?: number;
+    contradictionsCount?: number;
+    supersessionsCount?: number;
     findings: DetectedImpactFinding[];
     usageRecords: UsageTelemetryDraft[];
   }): Promise<{ published: boolean }>;
@@ -403,6 +406,9 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
     analysisId: string;
     analysisGeneration: number;
     changes: DetectedClaimChange[];
+    unchangedCount?: number;
+    contradictionsCount?: number;
+    supersessionsCount?: number;
     findings: DetectedImpactFinding[];
     usageRecords: UsageTelemetryDraft[];
   }): Promise<{ published: boolean }> {
@@ -525,11 +531,21 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       }
 
       const now = new Date();
+      const computedSupersessions =
+        input.supersessionsCount ??
+        input.changes.filter(
+          (c) =>
+            Boolean(c.previousClaimId) &&
+            (c.changeType === "modified" || c.changeType === "removed"),
+        ).length;
       await tx
         .update(changeAnalyses)
         .set({
           executionStatus: "succeeded",
           changesDetectedCount: input.changes.length,
+          unchangedCount: input.unchangedCount ?? 0,
+          contradictionsCount: input.contradictionsCount ?? 0,
+          supersessionsCount: computedSupersessions,
           findingsCount: input.findings.length,
           errorCode: null,
           errorCategory: null,

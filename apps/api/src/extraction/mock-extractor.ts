@@ -7,7 +7,7 @@ import type {
 } from "../db/schema.js";
 
 const DURATION_PATTERN =
-  /\b(?:within|up to|over|for|after|not exceeding)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty|ninety)[-\s]+(?:calendar\s+|business\s+|working\s+)?(?:days?|weeks?|months?|years?|hours?)\b|\b(?:\d+|seven|fourteen|thirty|forty-eight)[-\s]*(?:day|week|month|year|hour)s?\b/i;
+  /\b(?:within|up to|over|for|after|not exceeding)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|sixty|ninety)[-\s]+(?:calendar\s+|business\s+|working\s+)?(?:days?|weeks?|months?|years?|hours?)\b|\b(?:\d+|seven|fourteen|thirty|forty-eight)[-\s]*(?:calendar\s+|business\s+|working\s+)?(?:day|week|month|year|hour)s?\b/i;
 
 const GAZETTE_NOISE_LINE =
   /^(?:\[\d{1,2}(?:st|nd|rd|th)?\s+[A-Z][a-z]+,?\s+\d{4}\]|New Delhi,\s+the\s+\d|MINISTRY OF|GAZETTE OF INDIA|THE GAZETTE OF INDIA|Extraordinary|Part\s+[IVX]+|G\.S\.R\.\s*\d+\s*\(E\)\.?$|F\.\s*No\.|Short title(?:,| and)? commencement|\(\d+\)\s+These rules may be called|They shall come into force on the date of their publication|Note:\s*The principal rules|ACT NO\.|CHAPTER\s+[IVX0-9]+$)/i;

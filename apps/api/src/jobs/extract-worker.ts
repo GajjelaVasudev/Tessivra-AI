@@ -47,21 +47,28 @@ export interface ExtractWorkerDependencies {
   repository: ExtractionRepository;
   extractor: KnowledgeExtractor;
   retryLimit?: number;
+  onExtractionPublished?: (input: { documentId: string; runId: string }) => Promise<unknown>;
 }
 
 export class DocumentExtractionWorker {
   private readonly repository: ExtractionRepository;
   private readonly extractor: KnowledgeExtractor;
   private readonly retryLimit: number;
+  private readonly onExtractionPublished?: (input: {
+    documentId: string;
+    runId: string;
+  }) => Promise<unknown>;
 
   constructor({
     repository,
     extractor,
     retryLimit = EXTRACT_JOB_RETRY_LIMIT,
+    onExtractionPublished,
   }: ExtractWorkerDependencies) {
     this.repository = repository;
     this.extractor = extractor;
     this.retryLimit = retryLimit;
+    this.onExtractionPublished = onExtractionPublished;
   }
 
   async processJob(input: {
@@ -103,7 +110,7 @@ export class DocumentExtractionWorker {
         batchResult.sectionOutcomes,
       );
 
-      await this.repository.completeExtractionSuccess({
+      const completion = await this.repository.completeExtractionSuccess({
         documentId: payload.documentId,
         runId: payload.runId,
         jobGeneration: payload.jobGeneration,
@@ -116,6 +123,19 @@ export class DocumentExtractionWorker {
         sectionOutcomes: batchResult.sectionOutcomes,
         sectionCounts,
       });
+
+      if (completion.published && this.onExtractionPublished) {
+        try {
+          await this.onExtractionPublished({
+            documentId: payload.documentId,
+            runId: payload.runId,
+          });
+        } catch (syncErr: unknown) {
+          const msg =
+            syncErr instanceof Error ? syncErr.message : "Post-extraction knowledge sync error";
+          console.warn(`[tessivra-api] Post-extraction knowledge sync note: ${msg}`);
+        }
+      }
     } catch (err: unknown) {
       const failure = classifyExtractionFailure(err, this.extractor);
       const failureCounts =

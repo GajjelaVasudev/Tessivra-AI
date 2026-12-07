@@ -6,13 +6,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import {
   comparePolicyVersions,
   decideImpactFinding,
+  decideKnowledgeRelationship,
   getChangeAnalysisById,
   listChangeAnalyses,
   listDocuments,
+  listKnowledgeRelationships,
   type ChangeAnalysisItem,
   type DocumentItem,
   type EvidenceSnapshotItem,
   type ImpactFindingItem,
+  type KnowledgeRelationshipItem,
 } from "@/lib/api";
 
 const POLL_INTERVAL_MS = 2000;
@@ -82,6 +85,7 @@ function EvidenceQuoteList({ label, items }: { label: string; items: EvidenceSna
 export function PolicyChangesPage() {
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [analyses, setAnalyses] = useState<ChangeAnalysisItem[]>([]);
+  const [contradictions, setContradictions] = useState<KnowledgeRelationshipItem[]>([]);
   const [selectedAnalysis, setSelectedAnalysis] = useState<ChangeAnalysisItem | null>(null);
   const [previousDocId, setPreviousDocId] = useState<string>("");
   const [newDocId, setNewDocId] = useState<string>("");
@@ -98,10 +102,15 @@ export function PolicyChangesPage() {
   const loadAll = useCallback(async (signal?: AbortSignal, silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [docs, list] = await Promise.all([listDocuments(signal), listChangeAnalyses(signal)]);
+      const [docs, list, contraList] = await Promise.all([
+        listDocuments(signal),
+        listChangeAnalyses(signal),
+        listKnowledgeRelationships({ relationType: "contradicts_claim" }, signal).catch(() => []),
+      ]);
       if (signal?.aborted) return;
       setDocuments(docs);
       setAnalyses(list);
+      setContradictions(contraList);
 
       setSelectedAnalysis((prev) => {
         if (prev) {
@@ -411,6 +420,47 @@ export function PolicyChangesPage() {
                 </p>
               )}
 
+              {(() => {
+                const counts = {
+                  added: selectedAnalysis.changes.filter((c) => c.changeType === "added").length,
+                  modified: selectedAnalysis.changes.filter((c) => c.changeType === "modified")
+                    .length,
+                  removed: selectedAnalysis.changes.filter((c) => c.changeType === "removed")
+                    .length,
+                  ambiguous: selectedAnalysis.changes.filter((c) => c.changeType === "ambiguous")
+                    .length,
+                };
+                return (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <Badge variant="success">Added: {String(counts.added)}</Badge>
+                    <Badge variant="warning">Modified: {String(counts.modified)}</Badge>
+                    <Badge variant="destructive">Removed: {String(counts.removed)}</Badge>
+                    {counts.ambiguous > 0 && (
+                      <Badge variant="secondary">Ambiguous: {String(counts.ambiguous)}</Badge>
+                    )}
+                    {typeof selectedAnalysis.unchangedCount === "number" && (
+                      <Badge variant="secondary">
+                        Unchanged: {String(selectedAnalysis.unchangedCount)}
+                      </Badge>
+                    )}
+                    {typeof selectedAnalysis.supersessionsCount === "number" && (
+                      <Badge variant="secondary">
+                        Superseded Claims: {String(selectedAnalysis.supersessionsCount)}
+                      </Badge>
+                    )}
+                    {typeof selectedAnalysis.contradictionsCount === "number" && (
+                      <Badge
+                        variant={
+                          selectedAnalysis.contradictionsCount > 0 ? "destructive" : "secondary"
+                        }
+                      >
+                        Contradictions: {String(selectedAnalysis.contradictionsCount)}
+                      </Badge>
+                    )}
+                  </div>
+                );
+              })()}
+
               {selectedAnalysis.changes.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   {selectedAnalysis.executionStatus === "queued" ||
@@ -451,10 +501,13 @@ export function PolicyChangesPage() {
 
                       <div className="grid gap-3 md:grid-cols-2">
                         <EvidenceQuoteList
-                          label="Previous Policy Evidence"
+                          label="Previous Policy Evidence (Superseded History)"
                           items={ch.previousEvidence}
                         />
-                        <EvidenceQuoteList label="Updated Policy Evidence" items={ch.newEvidence} />
+                        <EvidenceQuoteList
+                          label="Updated Policy Evidence (Current Version)"
+                          items={ch.newEvidence}
+                        />
                       </div>
                     </div>
                   ))}
@@ -661,6 +714,94 @@ export function PolicyChangesPage() {
               )}
             </CardContent>
           </Card>
+
+          {contradictions.length > 0 && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">
+                  Detected Cross-Document Contradictions ({String(contradictions.length)})
+                </CardTitle>
+                <CardDescription>
+                  Conflicting active obligations identified across organizational documents with
+                  source evidence.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                {contradictions.map((contra) => (
+                  <div key={contra.id} className="space-y-2 rounded-md border border-border p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="destructive">contradicts_claim</Badge>
+                        <Badge variant={contra.status === "confirmed" ? "success" : "warning"}>
+                          {contra.status === "confirmed" ? "Verified" : contra.status}
+                        </Badge>
+                        {contra.confidence !== null && (
+                          <span className="font-mono text-muted-foreground">
+                            {String(Math.round(contra.confidence * 100))}% confidence
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          className="px-2 py-1 text-xs"
+                          disabled={contra.status === "confirmed"}
+                          onClick={() => {
+                            void decideKnowledgeRelationship(
+                              contra.id,
+                              "confirmed",
+                              reviewerName.trim() || "local-reviewer",
+                            ).then((updated) => {
+                              setContradictions((prev) =>
+                                prev.map((item) => (item.id === updated.id ? updated : item)),
+                              );
+                            });
+                          }}
+                        >
+                          Confirm
+                        </Button>
+                        <Button
+                          variant="outline"
+                          className="px-2 py-1 text-xs"
+                          disabled={contra.status === "rejected"}
+                          onClick={() => {
+                            void decideKnowledgeRelationship(
+                              contra.id,
+                              "rejected",
+                              reviewerName.trim() || "local-reviewer",
+                            ).then((updated) => {
+                              setContradictions((prev) =>
+                                prev.map((item) => (item.id === updated.id ? updated : item)),
+                              );
+                            });
+                          }}
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
+                    </div>
+                    {contra.rationale && (
+                      <p className="text-muted-foreground">{contra.rationale}</p>
+                    )}
+                    <div className="grid gap-2 md:grid-cols-2">
+                      {contra.sourceClaimStatement && (
+                        <div className="rounded border border-border bg-muted/20 p-2">
+                          <span className="font-semibold">Claim A: </span>
+                          {contra.sourceClaimStatement}
+                        </div>
+                      )}
+                      {contra.targetClaimStatement && (
+                        <div className="rounded border border-border bg-muted/20 p-2">
+                          <span className="font-semibold">Claim B: </span>
+                          {contra.targetClaimStatement}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
     </div>

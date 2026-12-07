@@ -548,6 +548,66 @@ export function buildOpenApiDocument(version: string) {
           },
         },
       },
+      "/api/knowledge/entities": {
+        get: {
+          operationId: "listKnowledgeEntities",
+          summary: "List resolved organizational entities with canonical names and aliases",
+          tags: ["Knowledge"],
+          responses: { "200": { description: "Resolved organizational entities" } },
+        },
+      },
+      "/api/knowledge/entities/{id}": {
+        get: {
+          operationId: "getKnowledgeEntityById",
+          summary: "Retrieve a canonical entity and its evidence-backed relationships",
+          tags: ["Knowledge"],
+          responses: { "200": { description: "Entity detail and relationships" } },
+        },
+      },
+      "/api/knowledge/relationships": {
+        get: {
+          operationId: "listKnowledgeRelationships",
+          summary:
+            "List typed organizational, temporal, supersession, and contradiction relationships",
+          tags: ["Knowledge"],
+          responses: { "200": { description: "Knowledge relationships with source evidence" } },
+        },
+      },
+      "/api/knowledge/contradictions": {
+        get: {
+          operationId: "listKnowledgeContradictions",
+          summary: "List detected cross-document contradictions with source evidence",
+          tags: ["Knowledge"],
+          responses: { "200": { description: "Detected contradictions" } },
+        },
+      },
+      "/api/knowledge/supersessions": {
+        get: {
+          operationId: "listKnowledgeSupersessions",
+          summary: "List temporal claim supersession relationships",
+          tags: ["Knowledge"],
+          responses: { "200": { description: "Superseded claim relationships" } },
+        },
+      },
+      "/api/knowledge/search": {
+        get: {
+          operationId: "searchOrganizationalKnowledge",
+          summary:
+            "Hybrid PostgreSQL full-text and pgvector similarity search over grounded claims",
+          tags: ["Knowledge"],
+          responses: {
+            "200": { description: "Hybrid retrieval results with evidence provenance" },
+          },
+        },
+      },
+      "/api/knowledge/embeddings/sync": {
+        post: {
+          operationId: "syncKnowledgeEmbeddings",
+          summary: "Idempotently generate missing pgvector embeddings for claims",
+          tags: ["Knowledge"],
+          responses: { "200": { description: "Embedding sync summary" } },
+        },
+      },
       "/api/openapi.json": {
         get: {
           operationId: "getOpenApiSpec",

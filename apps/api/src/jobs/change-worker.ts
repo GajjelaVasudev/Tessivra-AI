@@ -2,8 +2,12 @@ import type { PgBoss } from "pg-boss";
 import { z } from "zod";
 import { AiExtractionError, type AiErrorCategory } from "../ai/gemini-extractor.js";
 import type { ChangeAnalysisRepository } from "../db/change-repository.js";
-import type { PolicyChangeDetector } from "../impact/change-detector.js";
+import type { DetectedClaimChange, PolicyChangeDetector } from "../impact/change-detector.js";
 import { analyzeOrganizationalImpact } from "../impact/impact-analyzer.js";
+import {
+  detectActiveContradictions,
+  type ContradictionPairResult,
+} from "../knowledge/contradiction-detector.js";
 import {
   ANALYZE_JOB_RETRY_LIMIT,
   ANALYZE_QUEUE_NAME,
@@ -17,25 +21,40 @@ const ChangeAnalysisJobPayloadSchema = z.object({
   analysisGeneration: z.number().int().min(1),
 });
 
+export interface ChangeAnalysisPublishedEvent {
+  analysisId: string;
+  organizationId: string;
+  previousDocumentId: string;
+  previousDocumentVersionNumber: number;
+  newDocumentId: string;
+  newDocumentVersionNumber: number;
+  changes: DetectedClaimChange[];
+  contradictions: ContradictionPairResult[];
+}
+
 export interface ChangeAnalysisWorkerDependencies {
   repository: ChangeAnalysisRepository;
   changeDetector: PolicyChangeDetector;
   retryLimit?: number;
+  onAnalysisPublished?: (event: ChangeAnalysisPublishedEvent) => Promise<unknown>;
 }
 
 export class PolicyChangeAnalysisWorker {
   private readonly repository: ChangeAnalysisRepository;
   private readonly changeDetector: PolicyChangeDetector;
   private readonly retryLimit: number;
+  private readonly onAnalysisPublished?: (event: ChangeAnalysisPublishedEvent) => Promise<unknown>;
 
   constructor({
     repository,
     changeDetector,
     retryLimit = ANALYZE_JOB_RETRY_LIMIT,
+    onAnalysisPublished,
   }: ChangeAnalysisWorkerDependencies) {
     this.repository = repository;
     this.changeDetector = changeDetector;
     this.retryLimit = retryLimit;
+    this.onAnalysisPublished = onAnalysisPublished;
   }
 
   async processJob(input: {
@@ -70,13 +89,54 @@ export class PolicyChangeAnalysisWorker {
         candidateDocuments: claim.candidateDocuments,
       });
 
-      await this.repository.completeAnalysisSuccess({
+      const supersededIds = new Set(
+        detected.changes
+          .filter(
+            (ch) =>
+              Boolean(ch.previousClaimId) &&
+              (ch.changeType === "modified" || ch.changeType === "removed"),
+          )
+          .map((ch) => ch.previousClaimId as string),
+      );
+      const contradictions = detectActiveContradictions({
+        claims: [
+          ...claim.newClaims.map((c) => ({
+            ...c,
+            documentVersionNumber: claim.newDocument.versionNumber,
+          })),
+          ...claim.candidateDocuments.flatMap((doc) =>
+            doc.claims.map((c) => ({
+              ...c,
+              documentVersionNumber: doc.document.versionNumber,
+            })),
+          ),
+        ],
+        supersededClaimIds: supersededIds,
+      });
+
+      const completion = await this.repository.completeAnalysisSuccess({
         analysisId: payload.analysisId,
         analysisGeneration: payload.analysisGeneration,
         changes: detected.changes,
+        unchangedCount: detected.unchangedCount,
+        contradictionsCount: contradictions.length,
+        supersessionsCount: supersededIds.size,
         findings,
         usageRecords: detected.usageRecords,
       });
+
+      if (completion.published && this.onAnalysisPublished) {
+        await this.onAnalysisPublished({
+          analysisId: payload.analysisId,
+          organizationId: claim.newDocument.organizationId,
+          previousDocumentId: claim.previousDocument.id,
+          previousDocumentVersionNumber: claim.previousDocument.versionNumber,
+          newDocumentId: claim.newDocument.id,
+          newDocumentVersionNumber: claim.newDocument.versionNumber,
+          changes: detected.changes,
+          contradictions,
+        });
+      }
     } catch (err: unknown) {
       const failure = classifyFailure(err);
 

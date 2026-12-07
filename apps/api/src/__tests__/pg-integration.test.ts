@@ -3,21 +3,26 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { config as loadDotenv } from "dotenv";
+import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../app.js";
 import { GeminiKnowledgeExtractor } from "../ai/gemini-extractor.js";
-import { createDatabaseClient } from "../db/client.js";
+import { checkDatabaseHealth, createDatabaseClient } from "../db/client.js";
 import { DrizzleChangeAnalysisRepository } from "../db/change-repository.js";
 import { DrizzleDocumentRepository } from "../db/document-repository.js";
 import { DrizzleExtractionRepository } from "../db/extraction-repository.js";
+import { DrizzleKnowledgeRepository } from "../db/knowledge-repository.js";
 import { verifyAndGroundClaims } from "../extraction/evidence-validator.js";
 import { PolicyChangeDetector } from "../impact/change-detector.js";
 import { PolicyChangeAnalysisWorker } from "../jobs/change-worker.js";
 import { DocumentExtractionWorker } from "../jobs/extract-worker.js";
 import { DocumentParseWorker } from "../jobs/parse-worker.js";
+import { KnowledgeEmbeddingService } from "../knowledge/embedding-service.js";
 import { DoclingParseError, type DoclingParserClient } from "../parsing/docling-client.js";
 import { ChangeAnalysisService } from "../services/change-service.js";
 import { DocumentService } from "../services/document-service.js";
 import { ExtractionService } from "../services/extraction-service.js";
+import { KnowledgeService } from "../services/knowledge-service.js";
 import { LocalFilesystemStorage } from "../storage/local-storage.js";
 
 loadDotenv({ path: path.resolve(import.meta.dirname, "../../../../.env"), quiet: true });
@@ -713,5 +718,308 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
     expect(latestRetryRunOutcomes).toHaveLength(1);
     const claimsAfterRetry = await extractionRepo.listClaims({ documentId: doc.document.id });
     expect(claimsAfterRetry).toHaveLength(1);
+  });
+
+  it("Sprint 1 end-to-end: resolves entities, syncs halfvec/tsvector hybrid search, supersedes v1 -> v2, detects cross-doc contradictions, and exposes /api/knowledge", async () => {
+    const extractionRepo = new DrizzleExtractionRepository(dbClient.db);
+    const knowledgeRepo = new DrizzleKnowledgeRepository(dbClient.db, extractionRepo);
+    const embeddingService = new KnowledgeEmbeddingService({
+      mode: "mock",
+      apiKey: "",
+      embeddingModel: "gemini-embedding-001",
+      dimensions: 1536,
+      timeoutMs: 5000,
+    });
+    const knowledgeService = new KnowledgeService({
+      repository: knowledgeRepo,
+      embeddingService,
+    });
+
+    const docContents = new Map<string, { heading: string; text: string }>();
+    const parseQueue = {
+      enqueue: async (payload: {
+        documentId: string;
+        attemptId: string;
+        jobGeneration: number;
+      }) => {
+        const entry = docContents.get(payload.documentId);
+        if (!entry) return `pg-s1-parse-${payload.attemptId}`;
+        const worker = new DocumentParseWorker({
+          repository,
+          storage,
+          doclingClient: {
+            parseDocument: () =>
+              Promise.resolve({
+                parserVersion: "docling-2.156.0",
+                doclingStatus: "success",
+                pageCount: 1,
+                warnings: [],
+                sections: [
+                  {
+                    ordinal: 0,
+                    heading: entry.heading,
+                    headingLevel: 1,
+                    sectionPath: [entry.heading],
+                    content: entry.text,
+                    pageNo: 1,
+                    anchor: {
+                      kind: "structured_node",
+                      sectionPath: [entry.heading],
+                      itemType: "text_section",
+                      doclingItemRef: "#/txt/sections/0",
+                    },
+                  },
+                ],
+              }),
+          },
+        });
+        await worker.processJob({
+          jobId: `pg-s1-parse-${payload.attemptId}`,
+          rawPayload: payload,
+          retryCount: 0,
+        });
+        return `pg-s1-parse-${payload.attemptId}`;
+      },
+    };
+
+    const docService = new DocumentService({
+      repository,
+      storage,
+      parseQueue,
+      maxUploadBytes: 1024 * 1024,
+    });
+
+    const extractWorker = new DocumentExtractionWorker({
+      repository: extractionRepo,
+      extractor: new GeminiKnowledgeExtractor({
+        mode: "mock",
+        apiKey: "",
+        modelName: "gemini-2.5-flash",
+        timeoutMs: 5000,
+        maxInputTokens: 32000,
+        maxOutputTokens: 2048,
+      }),
+      onExtractionPublished: ({ documentId, runId }) =>
+        knowledgeService.syncDocumentKnowledge({ documentId, extractionRunId: runId }),
+    });
+    const extractionService = new ExtractionService({
+      repository: extractionRepo,
+      extractQueue: {
+        enqueue: async (payload) => {
+          await extractWorker.processJob({
+            jobId: `pg-s1-ext-${payload.runId}`,
+            rawPayload: payload,
+            retryCount: 0,
+          });
+          return `pg-s1-ext-${payload.runId}`;
+        },
+      },
+      aiMode: "mock",
+      modelName: "gemini-2.5-flash",
+      maxInputTokens: 32000,
+      maxOutputTokens: 2048,
+      apiKeyConfigured: false,
+    });
+
+    const changeRepo = new DrizzleChangeAnalysisRepository(dbClient.db);
+    const changeWorker = new PolicyChangeAnalysisWorker({
+      repository: changeRepo,
+      changeDetector: new PolicyChangeDetector({
+        mode: "mock",
+        apiKey: "",
+        modelName: "gemini-2.5-flash",
+        timeoutMs: 5000,
+        maxOutputTokens: 2048,
+      }),
+      onAnalysisPublished: (ev) => knowledgeRepo.materializeAnalysisKnowledge(ev),
+    });
+    const changeService = new ChangeAnalysisService({
+      repository: changeRepo,
+      changeQueue: {
+        enqueue: async (payload) => {
+          await changeWorker.processJob({
+            jobId: `pg-s1-chg-${payload.analysisId}`,
+            rawPayload: payload,
+            retryCount: 0,
+          });
+          return `pg-s1-chg-${payload.analysisId}`;
+        },
+      },
+      aiMode: "mock",
+      modelName: "gemini-2.5-flash",
+    });
+
+    const nonce = crypto.randomUUID().slice(0, 8);
+    const ingestDoc = async (
+      filename: string,
+      heading: string,
+      text: string,
+      opts?: { previousDocumentId?: string; logicalTitle?: string },
+    ) => {
+      const uploaded = await docService.uploadDocument({
+        originalFilename: filename,
+        declaredMimeType: "text/plain",
+        buffer: Buffer.from(`# ${heading} (${nonce})\n\n${text}\n`, "utf-8"),
+        ...(opts?.previousDocumentId ? { previousDocumentId: opts.previousDocumentId } : {}),
+        ...(opts?.logicalTitle ? { logicalTitle: opts.logicalTitle } : {}),
+      });
+      createdDocIds.push(uploaded.id);
+      docContents.set(uploaded.id, { heading, text });
+      const detail = await docService.getDocumentById(uploaded.id);
+      const attemptId = detail.latestParseAttempt?.id;
+      if (!attemptId) throw new Error("Expected attemptId");
+      await parseQueue.enqueue({
+        documentId: uploaded.id,
+        attemptId,
+        jobGeneration: uploaded.parseGeneration,
+      });
+      await extractionService.triggerExtraction(uploaded.id, { force: false });
+      return uploaded.id;
+    };
+
+    const v1Id = await ingestDoc(
+      `sprint1-refund-v1-${nonce}.txt`,
+      "Refund Eligibility",
+      "Customers may request refunds within 7 calendar days of receiving an order.",
+    );
+    const sopId = await ingestDoc(
+      `sprint1-sop-${nonce}.txt`,
+      "Refund SOP",
+      "Customer Support agents must decline refund requests submitted after 7 calendar days during refund processing.",
+    );
+    const faqId = await ingestDoc(
+      `sprint1-faq-${nonce}.txt`,
+      "Customer FAQ",
+      "Refunds must be requested within 7 calendar days of delivery.",
+    );
+    const templateId = await ingestDoc(
+      `sprint1-template-${nonce}.txt`,
+      "Customer Support Template",
+      "Customer Support agents inform customers that refunds are restricted to 7 calendar days from receipt.",
+    );
+    const travelId = await ingestDoc(
+      `sprint1-travel-${nonce}.txt`,
+      "Travel Expense Policy",
+      "Employees must submit travel expense receipts within 7 calendar days of trip completion.",
+    );
+
+    const v2Id = await ingestDoc(
+      `sprint1-refund-v2-${nonce}.txt`,
+      "Refund Eligibility",
+      "Customers may request refunds within 14 calendar days of receiving an order.",
+      { previousDocumentId: v1Id, logicalTitle: `Sprint1 Refund Policy ${nonce}` },
+    );
+
+    // 1. Version comparison v1 -> v2 + supersession + affected SOP/FAQ/Template vs unaffected Travel
+    const analysisRes = await changeService.triggerComparison({
+      previousDocumentId: v1Id,
+      newDocumentId: v2Id,
+      force: false,
+    });
+    const analysis = await changeService.getAnalysisById(analysisRes.analysis.id);
+    expect(analysis.executionStatus).toBe("succeeded");
+    expect(analysis.changes.some((c) => c.changeType === "modified")).toBe(true);
+    expect(analysis.supersessionsCount).toBeGreaterThanOrEqual(1);
+    expect(analysis.contradictionsCount).toBeGreaterThanOrEqual(1);
+
+    expect(
+      analysis.findings.some(
+        (f) => f.affectedDocumentId === sopId && f.impactClassification === "confirmed_outdated",
+      ),
+    ).toBe(true);
+    expect(analysis.findings.some((f) => f.affectedDocumentId === faqId)).toBe(true);
+    expect(analysis.findings.some((f) => f.affectedDocumentId === templateId)).toBe(true);
+    expect(analysis.findings.some((f) => f.affectedDocumentId === travelId)).toBe(false);
+
+    // Historical v1 claim preserved & transitioned to superseded, never deleted or auto-approved
+    const v1Claims = await extractionService.listClaims({
+      documentId: v1Id,
+      includeHistorical: true,
+    });
+    expect(v1Claims.length).toBeGreaterThanOrEqual(1);
+    expect(v1Claims[0]?.temporalStatus).toBe("superseded");
+    expect(v1Claims[0]?.supersededByClaimId).toBeTruthy();
+
+    // 2. HTTP /api/knowledge/* endpoints
+    const app = createApp({
+      env: { CORS_ORIGIN: "http://localhost:5173" },
+      checkDatabase: () => checkDatabaseHealth(dbClient.pool),
+      documentService: docService,
+      extractionService,
+      changeService,
+      knowledgeService,
+    });
+
+    const entitiesRes = await request(app).get("/api/knowledge/entities?limit=50");
+    expect(entitiesRes.status).toBe(200);
+    const entitiesBody = entitiesRes.body as {
+      items: Array<{ id: string; canonicalName: string; entityType: string }>;
+    };
+    expect(
+      entitiesBody.items.some((e) => e.canonicalName.toLowerCase().includes("customer support")),
+    ).toBe(true);
+
+    // Default hybrid search excludes superseded v1 and ranks active 14-day refund higher
+    const hybridDefault = await request(app).get(
+      "/api/knowledge/search?q=refund%20calendar%20days&mode=hybrid&limit=10",
+    );
+    expect(hybridDefault.status).toBe(200);
+    const hybridDefaultBody = hybridDefault.body as {
+      items: Array<{ claim: { id: string; documentId: string }; temporalStatus: string }>;
+    };
+    expect(hybridDefaultBody.items.some((item) => item.claim.documentId === v2Id)).toBe(true);
+    expect(hybridDefaultBody.items.some((item) => item.claim.documentId === v1Id)).toBe(false);
+
+    // Historical toggle reveals superseded v1 claim
+    const hybridHist = await request(app).get(
+      "/api/knowledge/search?q=refund%20calendar%20days&mode=hybrid&includeHistorical=true&limit=20",
+    );
+    expect(hybridHist.status).toBe(200);
+    const hybridHistBody = hybridHist.body as {
+      items: Array<{ claim: { id: string; documentId: string }; temporalStatus: string }>;
+    };
+    expect(hybridHistBody.items.some((item) => item.claim.documentId === v1Id)).toBe(true);
+
+    // Organization filter excludes non-matching orgs cleanly
+    const otherOrgSearch = await request(app).get(
+      "/api/knowledge/search?q=refund&organizationId=other-org&mode=fts",
+    );
+    expect(otherOrgSearch.status).toBe(200);
+    expect((otherOrgSearch.body as { total: number }).total).toBe(0);
+
+    // Vector-only mode exercises pgvector halfvec HNSW similarity query
+    const vecSearch = await request(app).get(
+      "/api/knowledge/search?q=refund%20days&mode=vector&limit=5",
+    );
+    expect(vecSearch.status).toBe(200);
+    expect((vecSearch.body as { items: unknown[] }).items.length).toBeGreaterThanOrEqual(1);
+
+    // Contradictions endpoint exposes proposed contradictions (never auto-approved)
+    const contradictionsRes = await request(app).get(
+      `/api/knowledge/contradictions?documentId=${v2Id}&status=proposed&limit=20`,
+    );
+    expect(contradictionsRes.status).toBe(200);
+    const contradictionsBody = contradictionsRes.body as {
+      items: Array<{
+        id: string;
+        status: string;
+        sourceDocumentId: string | null;
+        targetDocumentId: string | null;
+      }>;
+    };
+    expect(
+      contradictionsBody.items.some(
+        (rel) => rel.sourceDocumentId === v2Id || rel.targetDocumentId === v2Id,
+      ),
+    ).toBe(true);
+
+    // Idempotent embedding sync skips already-embedded claims on second pass
+    const syncSecond = await request(app)
+      .post("/api/knowledge/embeddings/sync")
+      .send({ documentId: v2Id });
+    expect(syncSecond.status).toBe(200);
+    const syncBody = syncSecond.body as { generated: number; skippedUnchanged: number };
+    expect(syncBody.generated).toBe(0);
+    expect(syncBody.skippedUnchanged).toBeGreaterThanOrEqual(1);
   });
 });

@@ -15,9 +15,13 @@ import {
   decideClaimReview,
   fetchExtractionStatus,
   listClaims,
+  listKnowledgeEntities,
+  searchKnowledge,
   type ClaimEvidenceItem,
   type ClaimItem,
   type ExtractionStatusPayload,
+  type KnowledgeEntityItem,
+  type KnowledgeSearchHitItem,
 } from "@/lib/api";
 
 const POLL_INTERVAL_MS = 2500;
@@ -47,6 +51,13 @@ export function ClaimsReviewPage() {
   const [statusData, setStatusData] = useState<ExtractionStatusPayload | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [validationFilter, setValidationFilter] = useState<string>("all");
+  const [includeHistorical, setIncludeHistorical] = useState<boolean>(false);
+  const [entities, setEntities] = useState<KnowledgeEntityItem[]>([]);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [searchMode, setSearchMode] = useState<"hybrid" | "fts" | "vector">("hybrid");
+  const [selectedEntityId, setSelectedEntityId] = useState<string>("");
+  const [searchResults, setSearchResults] = useState<KnowledgeSearchHitItem[] | null>(null);
+  const [searching, setSearching] = useState<boolean>(false);
   const [reviewerName, setReviewerName] = useState<string>("local-reviewer");
   const [loading, setLoading] = useState<boolean>(true);
   const [actingClaimId, setActingClaimId] = useState<string | null>(null);
@@ -59,16 +70,23 @@ export function ClaimsReviewPage() {
         setLoading(true);
       }
       try {
-        const filter: { reviewStatus?: string; validationStatus?: string } = {};
+        const filter: {
+          reviewStatus?: string;
+          validationStatus?: string;
+          includeHistorical?: boolean;
+        } = {};
         if (statusFilter !== "all") filter.reviewStatus = statusFilter;
         if (validationFilter !== "all") filter.validationStatus = validationFilter;
-        const [claimItems, extractionStatus] = await Promise.all([
+        if (includeHistorical) filter.includeHistorical = true;
+        const [claimItems, extractionStatus, entityItems] = await Promise.all([
           listClaims(Object.keys(filter).length > 0 ? filter : undefined, signal),
           fetchExtractionStatus(undefined, signal),
+          listKnowledgeEntities(undefined, signal).catch(() => []),
         ]);
         if (!signal?.aborted) {
           setClaims(claimItems);
           setStatusData(extractionStatus);
+          setEntities(entityItems);
           setErrorMessage(null);
         }
       } catch (err: unknown) {
@@ -81,7 +99,7 @@ export function ClaimsReviewPage() {
         }
       }
     },
-    [statusFilter, validationFilter],
+    [statusFilter, validationFilter, includeHistorical],
   );
 
   useEffect(() => {
@@ -381,7 +399,154 @@ export function ClaimsReviewPage() {
             {valOption === "all" ? "All Quality" : valOption}
           </Button>
         ))}
+        <span className="mx-1 text-muted-foreground">|</span>
+        <Button
+          variant={includeHistorical ? "default" : "outline"}
+          className="px-3 py-1 text-xs"
+          onClick={() => {
+            setIncludeHistorical((prev) => !prev);
+          }}
+        >
+          {includeHistorical
+            ? "Showing Superseded & Historical"
+            : "Include Superseded / Historical"}
+        </Button>
       </div>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm">
+            Hybrid Knowledge Search &amp; Organizational Entities
+          </CardTitle>
+          <CardDescription className="text-xs">
+            Search current or historical knowledge using PostgreSQL full-text and pgvector
+            similarity filtered by resolved organizational entities.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(event) => {
+                setSearchQuery(event.target.value);
+              }}
+              placeholder="Search knowledge (e.g. refund window, nodal officer, escalation)..."
+              className="min-w-56 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+            />
+            <select
+              aria-label="Search mode"
+              value={searchMode}
+              onChange={(event) => {
+                setSearchMode(event.target.value as "hybrid" | "fts" | "vector");
+              }}
+              className="rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+            >
+              <option value="hybrid">Hybrid (FTS + Vector)</option>
+              <option value="fts">Full-Text (FTS)</option>
+              <option value="vector">Vector (pgvector)</option>
+            </select>
+            {entities.length > 0 && (
+              <select
+                aria-label="Filter by organizational entity"
+                value={selectedEntityId}
+                onChange={(event) => {
+                  setSelectedEntityId(event.target.value);
+                }}
+                className="max-w-56 rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+              >
+                <option value="">All Entities ({String(entities.length)})</option>
+                {entities.map((ent) => (
+                  <option key={ent.id} value={ent.id}>
+                    [{ent.entityType}] {ent.canonicalName}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Button
+              variant="default"
+              className="px-3 py-1.5 text-xs"
+              disabled={searching}
+              onClick={() => {
+                setSearching(true);
+                setErrorMessage(null);
+                void searchKnowledge({
+                  ...(searchQuery.trim() ? { q: searchQuery.trim() } : {}),
+                  mode: searchMode,
+                  ...(selectedEntityId ? { entityId: selectedEntityId } : {}),
+                  includeHistorical,
+                })
+                  .then((res) => {
+                    setSearchResults(res.items);
+                  })
+                  .catch((err: unknown) => {
+                    setErrorMessage(err instanceof Error ? err.message : "Knowledge search failed");
+                  })
+                  .finally(() => {
+                    setSearching(false);
+                  });
+              }}
+            >
+              {searching ? "Searching..." : "Search Knowledge"}
+            </Button>
+            {searchResults !== null && (
+              <Button
+                variant="outline"
+                className="px-2.5 py-1.5 text-xs"
+                onClick={() => {
+                  setSearchResults(null);
+                }}
+              >
+                Clear
+              </Button>
+            )}
+          </div>
+
+          {searchResults !== null && (
+            <div className="space-y-2 border-t border-border pt-2.5">
+              <p className="font-medium text-muted-foreground">
+                Retrieved {String(searchResults.length)} grounded claim(s):
+              </p>
+              {searchResults.map((hit) => (
+                <div
+                  key={hit.claim.id}
+                  className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="secondary">{hit.claim.documentFilename}</Badge>
+                    <Badge
+                      variant={
+                        hit.temporalStatus === "superseded" || hit.temporalStatus === "historical"
+                          ? "destructive"
+                          : "success"
+                      }
+                    >
+                      {hit.temporalStatus}
+                    </Badge>
+                    <Badge variant={reviewStatusVariant(hit.claim.reviewStatus)}>
+                      {hit.claim.reviewStatus}
+                    </Badge>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      score={hit.score.toFixed(3)} (fts={hit.ftsScore.toFixed(3)}, vec=
+                      {hit.vectorScore.toFixed(3)})
+                    </span>
+                  </div>
+                  <p className="font-medium text-foreground">{hit.claim.claimStatement}</p>
+                  {hit.entities.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {hit.entities.map((ent, idx) => (
+                        <Badge key={`${ent.id}-${String(idx)}`} variant="secondary">
+                          {ent.entityType}: {ent.canonicalName} ({ent.relationType})
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {loading ? (
         <p className="text-sm text-muted-foreground">Loading extracted claims...</p>
@@ -417,6 +582,18 @@ export function ClaimsReviewPage() {
                         <span className="font-mono text-xs text-muted-foreground">
                           Confidence: {String(Math.round(claim.confidence * 100))}%
                         </span>
+                      )}
+                      {claim.temporalStatus && (
+                        <Badge
+                          variant={
+                            claim.temporalStatus === "superseded" ||
+                            claim.temporalStatus === "historical"
+                              ? "destructive"
+                              : "secondary"
+                          }
+                        >
+                          {claim.temporalStatus}
+                        </Badge>
                       )}
                     </div>
                     <CardTitle className="text-base">{claim.claimStatement}</CardTitle>

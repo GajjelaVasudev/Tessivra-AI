@@ -88,6 +88,7 @@ class InMemoryExtractionRepo implements ExtractionRepository {
     const now = new Date();
     const doc: DocumentRow = {
       id: docId,
+      organizationId: "default",
       filename: input.filename,
       mimeType: input.mimeType ?? "application/pdf",
       sizeBytes: 1024,
@@ -302,6 +303,17 @@ class InMemoryExtractionRepo implements ExtractionRepository {
         reviewedBy: null,
         reviewedAt: null,
         isActive: true,
+        temporalStatus: "current",
+        validFrom: null,
+        validUntil: null,
+        observedAt: now,
+        supersededAt: null,
+        supersededByClaimId: null,
+        embeddingContentHash: null,
+        embeddingModel: null,
+        embedding: null,
+        searchTsv: "",
+        organizationId: "default",
         createdAt: now,
         updatedAt: now,
       };

@@ -568,21 +568,28 @@ export function DocumentsPage() {
                     Version History ({String(selectedDoc.versions?.length ?? 1)})
                   </h3>
                   <ul className="mt-1.5 space-y-1 text-xs">
-                    {(selectedDoc.versions ?? []).map((ver) => (
-                      <li
-                        key={ver.id}
-                        className={`flex items-center justify-between rounded px-2 py-1 ${
-                          ver.id === selectedDoc.id
-                            ? "bg-muted font-medium"
-                            : "text-muted-foreground"
-                        }`}
-                      >
-                        <span className="truncate">
-                          v{String(ver.versionNumber)} · {ver.filename}
-                        </span>
-                        <span className="font-mono text-[11px]">{ver.status}</span>
-                      </li>
-                    ))}
+                    {(selectedDoc.versions ?? []).map((ver, index, list) => {
+                      const isLatestVersion = index === list.length - 1;
+                      return (
+                        <li
+                          key={ver.id}
+                          className={`flex items-center justify-between gap-2 rounded px-2 py-1 ${
+                            ver.id === selectedDoc.id
+                              ? "bg-muted font-medium"
+                              : "text-muted-foreground"
+                          }`}
+                        >
+                          <span className="truncate">
+                            v{String(ver.versionNumber)} · {ver.filename}
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
+                            <span>{isLatestVersion ? "current" : "historical"}</span>
+                            <span>·</span>
+                            <span>{ver.status}</span>
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
 
                   {!selectedDoc.logicalDocumentId && documents.length > 1 && (
