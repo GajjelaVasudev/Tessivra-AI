@@ -72,7 +72,7 @@ Migration `0011_m0_integration_foundation.sql` introduces six RLS-enforced contr
 
 Implemented in `apps/api/src/jobs/integration-queue.ts`, `apps/api/src/jobs/integration-worker.ts`, and `apps/api/src/services/integration-service.ts`:
 
-- Enforces singleton throttling (`buildIntegrationSingletonKey`) across all 7 integration job types (`validate_connection`, `initial_sync`, `incremental_sync`, `process_event`, `refresh_credentials`, `renew_watch_channel`, `disconnect_cleanup`).
+- Enforces singleton throttling (`buildIntegrationSingletonKey`) across all 7 integration job types (`connection_validation`, `initial_sync`, `incremental_sync`, `event_processing`, `resource_retrieval`, `permission_sync`, `failed_job_recovery`).
 - Transitions connections through explicit states (`pending`, `active`, `paused`, `error`, `suspended`, `revoked`, `disconnected`) and cancels queued/running execution cleanly on `disconnect`.
 - Skips unchanged resources by `contentHash`, routes changed resources into the existing `documentService` -> parse -> extract -> knowledge pipeline, fails closed on unreadable ACLs, records partial failures (`partial_failure`), applies backoff retries, and moves exhausted events to `dead_lettered`.
 
