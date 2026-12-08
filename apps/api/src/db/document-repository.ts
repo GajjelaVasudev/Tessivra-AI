@@ -106,7 +106,10 @@ export interface DocumentRepository {
     errorCode: string;
     errorMessage: string;
   }): Promise<void>;
-  findAll(filter?: { status?: DocumentStatus; organizationId?: string }): Promise<DocumentWithLatestAttempt[]>;
+  findAll(filter?: {
+    status?: DocumentStatus;
+    organizationId?: string;
+  }): Promise<DocumentWithLatestAttempt[]>;
   findById(id: string): Promise<DocumentDetailRecord | null>;
   linkAsNewVersion(input: {
     organizationId?: string;

@@ -64,11 +64,12 @@ export const tessivraRoles = {
 
 export type TessivraRoleName = keyof typeof tessivraRoles;
 export type PermissionResource = keyof typeof tessivraStatements;
-export type PermissionAction<R extends PermissionResource> =
-  (typeof tessivraStatements)[R][number];
+export type PermissionAction<R extends PermissionResource> = (typeof tessivraStatements)[R][number];
 
-const ROLE_INSTANCES: Record<string, { authorize: (req: Record<string, string[]>) => { success: boolean } }> =
-  tessivraRoles;
+const ROLE_INSTANCES: Record<
+  string,
+  { authorize: (req: Record<string, string[]>) => { success: boolean } }
+> = tessivraRoles;
 
 /**
  * Checks whether one or more comma-separated organization roles grant a given resource action.

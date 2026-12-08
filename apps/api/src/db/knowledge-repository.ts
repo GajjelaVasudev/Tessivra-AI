@@ -1,8 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { AppDatabase } from "./client.js";
-import {
-  getActiveTenantOrganizationId,
-} from "./tenant-context.js";
+import { getActiveTenantOrganizationId } from "./tenant-context.js";
 import type { ClaimDetailRecord, DrizzleExtractionRepository } from "./extraction-repository.js";
 import {
   claimEvidence,

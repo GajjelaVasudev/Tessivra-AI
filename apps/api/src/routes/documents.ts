@@ -83,37 +83,42 @@ export function createDocumentsRouter({
     });
   };
 
-  router.post("/", requirePermission("document", "write"), handleMultipartUpload, async (req, res) => {
-    if (!req.file) {
-      throw new AppError(400, "FILE_REQUIRED", "Missing multipart file field 'file'");
-    }
-    const uploadedFile = req.file;
+  router.post(
+    "/",
+    requirePermission("document", "write"),
+    handleMultipartUpload,
+    async (req, res) => {
+      if (!req.file) {
+        throw new AppError(400, "FILE_REQUIRED", "Missing multipart file field 'file'");
+      }
+      const uploadedFile = req.file;
 
-    const rawBody = (req.body ?? {}) as Record<string, unknown>;
-    const versionFields = UploadVersionFieldsSchema.parse({
-      ...(typeof rawBody.previousDocumentId === "string" && rawBody.previousDocumentId.trim()
-        ? { previousDocumentId: rawBody.previousDocumentId.trim() }
-        : {}),
-      ...(typeof rawBody.logicalTitle === "string" && rawBody.logicalTitle.trim()
-        ? { logicalTitle: rawBody.logicalTitle.trim() }
-        : {}),
-    });
-
-    const document = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
-      documentService.uploadDocument({
-        organizationId: auth.organizationId,
-        originalFilename: uploadedFile.originalname,
-        declaredMimeType: uploadedFile.mimetype,
-        buffer: uploadedFile.buffer,
-        ...(versionFields.previousDocumentId
-          ? { previousDocumentId: versionFields.previousDocumentId }
+      const rawBody = (req.body ?? {}) as Record<string, unknown>;
+      const versionFields = UploadVersionFieldsSchema.parse({
+        ...(typeof rawBody.previousDocumentId === "string" && rawBody.previousDocumentId.trim()
+          ? { previousDocumentId: rawBody.previousDocumentId.trim() }
           : {}),
-        ...(versionFields.logicalTitle ? { logicalTitle: versionFields.logicalTitle } : {}),
-      }),
-    );
+        ...(typeof rawBody.logicalTitle === "string" && rawBody.logicalTitle.trim()
+          ? { logicalTitle: rawBody.logicalTitle.trim() }
+          : {}),
+      });
 
-    res.status(201).json({ document });
-  });
+      const document = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+        documentService.uploadDocument({
+          organizationId: auth.organizationId,
+          originalFilename: uploadedFile.originalname,
+          declaredMimeType: uploadedFile.mimetype,
+          buffer: uploadedFile.buffer,
+          ...(versionFields.previousDocumentId
+            ? { previousDocumentId: versionFields.previousDocumentId }
+            : {}),
+          ...(versionFields.logicalTitle ? { logicalTitle: versionFields.logicalTitle } : {}),
+        }),
+      );
+
+      res.status(201).json({ document });
+    },
+  );
 
   router.get("/", requirePermission("document", "read"), async (req, res) => {
     const query = ListDocumentsQuerySchema.parse(req.query);

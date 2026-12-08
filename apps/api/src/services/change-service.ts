@@ -372,7 +372,11 @@ export class ChangeAnalysisService {
   }): Promise<ImpactFindingDto> {
     const reviewerIdentity = input.reviewerIdentity.trim();
     if (!reviewerIdentity) {
-      throw new AppError(400, "REVIEWER_IDENTITY_REQUIRED", "Authenticated reviewer identity is required");
+      throw new AppError(
+        400,
+        "REVIEWER_IDENTITY_REQUIRED",
+        "Authenticated reviewer identity is required",
+      );
     }
     const trimmedNote = input.decisionNote?.trim();
     const updated = await this.repository.decideFindingReview({

@@ -70,7 +70,10 @@ export class IntegrationWorker {
   private readonly registry: ConnectorRegistry;
   private readonly vault: CredentialVault;
   private readonly retryLimit: number;
-  private readonly runInOrgScope?: (organizationId: string, fn: () => Promise<void>) => Promise<void>;
+  private readonly runInOrgScope?: (
+    organizationId: string,
+    fn: () => Promise<void>,
+  ) => Promise<void>;
   private readonly onIngestResource?: IntegrationWorkerDependencies["onIngestResource"];
 
   constructor({
@@ -184,7 +187,8 @@ export class IntegrationWorker {
           const currentCheckpoint = checkpointRow
             ? {
                 scopeKey: checkpointRow.scopeKey,
-                checkpointType: checkpointRow.checkpointType as "drive_changes_page_token" | "cursor" | "channel_watch" | "sync_watermark",
+                checkpointType: checkpointRow.checkpointType as
+                  "drive_changes_page_token" | "cursor" | "channel_watch" | "sync_watermark",
                 cursorState: checkpointRow.cursorState,
                 channelId: checkpointRow.channelId,
                 resourceId: checkpointRow.resourceId,
@@ -306,7 +310,11 @@ export class IntegrationWorker {
             });
 
             if (processed.resource) {
-              await this.syncExternalResource(payload.organizationId, connection.id, processed.resource);
+              await this.syncExternalResource(
+                payload.organizationId,
+                connection.id,
+                processed.resource,
+              );
             } else if (
               ev.eventType === "source.connection_suspended" ||
               ev.eventType === "source.connection_revoked"

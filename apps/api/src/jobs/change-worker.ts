@@ -49,7 +49,10 @@ export class PolicyChangeAnalysisWorker {
   private readonly changeDetector: PolicyChangeDetector;
   private readonly retryLimit: number;
   private readonly runInOrgScope:
-    | ((input: { documentId: string; organizationId?: string }, fn: () => Promise<void>) => Promise<void>)
+    | ((
+        input: { documentId: string; organizationId?: string },
+        fn: () => Promise<void>,
+      ) => Promise<void>)
     | undefined;
   private readonly onAnalysisPublished?: (event: ChangeAnalysisPublishedEvent) => Promise<unknown>;
 

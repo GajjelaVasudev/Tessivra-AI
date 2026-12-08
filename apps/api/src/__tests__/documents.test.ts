@@ -52,7 +52,10 @@ class InMemoryDocumentRepository implements DocumentRepository {
 
   findIdByContentHash(contentHash: string, organizationId?: string): Promise<string | null> {
     for (const row of this.rows.values()) {
-      if (row.contentHash === contentHash && (!organizationId || row.organizationId === organizationId)) {
+      if (
+        row.contentHash === contentHash &&
+        (!organizationId || row.organizationId === organizationId)
+      ) {
         return Promise.resolve(row.id);
       }
     }

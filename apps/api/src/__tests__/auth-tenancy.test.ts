@@ -79,7 +79,8 @@ describe("Gate A — Authentication, RBAC & Tenant Security Unit Tests", () => {
           reviewedBy: input.reviewerIdentity,
         });
       },
-      getStatusAndUsage: () => Promise.resolve({ config: {}, totals: {}, runs: [], usageRecords: [] }),
+      getStatusAndUsage: () =>
+        Promise.resolve({ config: {}, totals: {}, runs: [], usageRecords: [] }),
     } as unknown as ExtractionService;
 
     const mockChangeService = {
@@ -159,9 +160,7 @@ describe("Gate A — Authentication, RBAC & Tenant Security Unit Tests", () => {
       role: "member",
       reviewerIdentity: "Member User <member@org-a.test>",
     };
-    expect(
-      (await request(app).delete(`/api/documents/${crypto.randomUUID()}`)).status,
-    ).toBe(403);
+    expect((await request(app).delete(`/api/documents/${crypto.randomUUID()}`)).status).toBe(403);
     expect(
       (await request(app).post(`/api/claims/${crypto.randomUUID()}/approve`).send({})).status,
     ).toBe(403);
@@ -351,9 +350,7 @@ describe.skipIf(!RUN_PG_TESTS)(
       });
 
       // Agent B cannot impersonate Org A via X-Organization-Id header
-      const crossHeaderRes = await agentB
-        .get("/api/documents")
-        .set("X-Organization-Id", orgAId);
+      const crossHeaderRes = await agentB.get("/api/documents").set("X-Organization-Id", orgAId);
       expect(crossHeaderRes.status).toBe(403);
       expect(crossHeaderRes.body).toMatchObject({ error: { code: "ORGANIZATION_ACCESS_DENIED" } });
 
@@ -371,9 +368,9 @@ describe.skipIf(!RUN_PG_TESTS)(
       const docAId = (uploadA.body as { document: { id: string; organizationId: string } }).document
         .id;
       createdDocIds.push(docAId);
-      expect((uploadA.body as { document: { organizationId: string } }).document.organizationId).toBe(
-        orgAId,
-      );
+      expect(
+        (uploadA.body as { document: { organizationId: string } }).document.organizationId,
+      ).toBe(orgAId);
 
       // Duplicate inside Org A -> 409
       const dupA = await agentA.post("/api/documents").attach("file", sharedContent, {
@@ -391,9 +388,9 @@ describe.skipIf(!RUN_PG_TESTS)(
       const docBId = (uploadB.body as { document: { id: string; organizationId: string } }).document
         .id;
       createdDocIds.push(docBId);
-      expect((uploadB.body as { document: { organizationId: string } }).document.organizationId).toBe(
-        orgBId,
-      );
+      expect(
+        (uploadB.body as { document: { organizationId: string } }).document.organizationId,
+      ).toBe(orgBId);
 
       // Org B cannot read Org A's document over HTTP
       expect((await agentB.get(`/api/documents/${docAId}`)).status).toBe(404);

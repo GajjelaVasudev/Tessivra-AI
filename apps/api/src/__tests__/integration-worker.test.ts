@@ -119,7 +119,9 @@ class StubSyncConnector
         {
           scopeKey: "default",
           checkpointType: "drive_changes_page_token",
-          cursorState: { pageToken: prevToken === "token-init-100" ? "token-delta-200" : "token-delta-201" },
+          cursorState: {
+            pageToken: prevToken === "token-init-100" ? "token-delta-200" : "token-delta-201",
+          },
         },
       ],
       warnings: this.partialSync ? ["1 file exceeded export size limit"] : [],

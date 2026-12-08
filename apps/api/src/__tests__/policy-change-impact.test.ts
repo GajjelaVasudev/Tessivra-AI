@@ -185,7 +185,10 @@ class InMemoryVersionDocumentRepo implements DocumentRepository {
 
   findIdByContentHash(contentHash: string, organizationId?: string): Promise<string | null> {
     for (const r of this.rows.values()) {
-      if (r.contentHash === contentHash && (!organizationId || r.organizationId === organizationId)) {
+      if (
+        r.contentHash === contentHash &&
+        (!organizationId || r.organizationId === organizationId)
+      ) {
         return Promise.resolve(r.id);
       }
     }
@@ -1922,7 +1925,9 @@ describe("Policy change detection, organizational impact, versioning & review AP
     expect(badFilter.status).toBe(400);
 
     // Cross-tenant query param override rejected cleanly (403); switching authenticated org returns empty set
-    const spoofedOrgRes = await request(app).get("/api/impact-findings?organizationId=other-tenant");
+    const spoofedOrgRes = await request(app).get(
+      "/api/impact-findings?organizationId=other-tenant",
+    );
     expect(spoofedOrgRes.status).toBe(403);
 
     activeTestOrg = "other-tenant";

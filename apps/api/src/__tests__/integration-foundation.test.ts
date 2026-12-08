@@ -7,7 +7,11 @@ import { createDatabaseClient } from "../db/client.js";
 import { DrizzleIntegrationRepository } from "../db/integration-repository.js";
 import { integrationConnections } from "../db/integration-schema.js";
 import { createTenantAwareDatabaseProxy, runWithTenantTransaction } from "../db/tenant-context.js";
-import { CredentialVault, redactSecretText, redactSensitiveObject } from "../integrations/credentials.js";
+import {
+  CredentialVault,
+  redactSecretText,
+  redactSensitiveObject,
+} from "../integrations/credentials.js";
 import { GoogleDriveReadinessConnector } from "../integrations/descriptors/google-drive.js";
 import { NormalizedEventInboxService } from "../integrations/event-inbox.js";
 import { ConnectorRegistry } from "../integrations/registry.js";

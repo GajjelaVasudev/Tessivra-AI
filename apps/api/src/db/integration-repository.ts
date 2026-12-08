@@ -63,10 +63,7 @@ export interface IngestEventInput {
 
 export interface IntegrationRepository {
   createConnection(input: CreateConnectionInput): Promise<IntegrationConnectionRow>;
-  findConnectionById(
-    id: string,
-    organizationId?: string,
-  ): Promise<IntegrationConnectionRow | null>;
+  findConnectionById(id: string, organizationId?: string): Promise<IntegrationConnectionRow | null>;
   listConnections(organizationId: string): Promise<IntegrationConnectionRow[]>;
   updateConnectionHealth(input: {
     id: string;
@@ -105,7 +102,10 @@ export interface IntegrationRepository {
     runId: string;
     organizationId: string;
     connectionId: string;
-    status: Extract<IntegrationSyncRunStatus, "succeeded" | "partial_failure" | "failed" | "cancelled">;
+    status: Extract<
+      IntegrationSyncRunStatus,
+      "succeeded" | "partial_failure" | "failed" | "cancelled"
+    >;
     itemsSeen?: number;
     itemsIngested?: number;
     itemsSkipped?: number;
@@ -506,7 +506,12 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
         .where(eq(integrationConnections.id, input.connectionId))
         .limit(1);
       const conn = connRows[0];
-      if (!conn || conn.status === "disconnected" || conn.status === "revoked" || conn.status === "suspended") {
+      if (
+        !conn ||
+        conn.status === "disconnected" ||
+        conn.status === "revoked" ||
+        conn.status === "suspended"
+      ) {
         await tx
           .update(integrationSyncRuns)
           .set({
@@ -554,7 +559,10 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
     runId: string;
     organizationId: string;
     connectionId: string;
-    status: Extract<IntegrationSyncRunStatus, "succeeded" | "partial_failure" | "failed" | "cancelled">;
+    status: Extract<
+      IntegrationSyncRunStatus,
+      "succeeded" | "partial_failure" | "failed" | "cancelled"
+    >;
     itemsSeen?: number;
     itemsIngested?: number;
     itemsSkipped?: number;
@@ -976,9 +984,7 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
             ...(input.sourceModifiedAt !== undefined
               ? { sourceModifiedAt: input.sourceModifiedAt }
               : {}),
-            ...(input.lastIngestedAt !== undefined
-              ? { lastIngestedAt: input.lastIngestedAt }
-              : {}),
+            ...(input.lastIngestedAt !== undefined ? { lastIngestedAt: input.lastIngestedAt } : {}),
             ...(input.syncState !== undefined ? { syncState: input.syncState } : {}),
             ...(input.aclSnapshot !== undefined ? { aclSnapshot: input.aclSnapshot } : {}),
             ...(input.metadataJson !== undefined ? { metadataJson: input.metadataJson } : {}),

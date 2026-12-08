@@ -630,7 +630,10 @@ export class ExtractionService {
       reviewerIdentity,
       ...(trimmedNote ? { decisionNote: trimmedNote } : {}),
     });
-    if (!updated || (input.organizationId && updated.claim.organizationId !== input.organizationId)) {
+    if (
+      !updated ||
+      (input.organizationId && updated.claim.organizationId !== input.organizationId)
+    ) {
       throw new AppError(404, "CLAIM_NOT_FOUND", "Claim not found");
     }
     return toClaimDto(updated);

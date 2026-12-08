@@ -133,9 +133,8 @@ export async function runWithTenantTransaction<T>(
     await tx.execute(sql`SELECT set_config('app.org_id', ${normalizedOrgId}, true)`);
 
     const txAsDb = tx as unknown as AppDatabase;
-    return tenantStorage.run(
-      { organizationId: normalizedOrgId, baseDb, tx: txAsDb },
-      () => fn(txAsDb),
+    return tenantStorage.run({ organizationId: normalizedOrgId, baseDb, tx: txAsDb }, () =>
+      fn(txAsDb),
     );
   });
 }

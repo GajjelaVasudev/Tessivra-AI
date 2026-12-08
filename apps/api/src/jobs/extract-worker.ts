@@ -60,7 +60,10 @@ export class DocumentExtractionWorker {
   private readonly extractor: KnowledgeExtractor;
   private readonly retryLimit: number;
   private readonly runInOrgScope:
-    | ((input: { documentId: string; organizationId?: string }, fn: () => Promise<void>) => Promise<void>)
+    | ((
+        input: { documentId: string; organizationId?: string },
+        fn: () => Promise<void>,
+      ) => Promise<void>)
     | undefined;
   private readonly onExtractionPublished?: (input: {
     documentId: string;

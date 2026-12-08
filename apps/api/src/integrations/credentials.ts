@@ -63,7 +63,10 @@ const SENSITIVE_KEY_PATTERN =
 export function redactSecretText(input: string): string {
   return input
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
-    .replace(/((?:access_token|refresh_token|client_secret|code|token)=)([^&\s]+)/gi, "$1[REDACTED]")
+    .replace(
+      /((?:access_token|refresh_token|client_secret|code|token)=)([^&\s]+)/gi,
+      "$1[REDACTED]",
+    )
     .replace(/(tessivra-enc:v\d+:)[^\s"']+/gi, "$1[REDACTED]");
 }
 
@@ -154,7 +157,11 @@ export class CredentialVault {
 
   decrypt(encryptedPayload: string, ctx: CredentialAadContext): DecryptedCredentialPayload {
     const parts = encryptedPayload.split(":");
-    if (parts.length !== 6 || parts[0] !== CIPHER_PREFIX || parts[1] !== `v${String(FORMAT_VERSION)}`) {
+    if (
+      parts.length !== 6 ||
+      parts[0] !== CIPHER_PREFIX ||
+      parts[1] !== `v${String(FORMAT_VERSION)}`
+    ) {
       throw new AppError(
         500,
         "INVALID_CREDENTIAL_ENVELOPE",
@@ -198,10 +205,7 @@ export class CredentialVault {
     }
   }
 
-  reEncrypt(
-    encryptedPayload: string,
-    ctx: CredentialAadContext,
-  ): EncryptedCredentialEnvelope {
+  reEncrypt(encryptedPayload: string, ctx: CredentialAadContext): EncryptedCredentialEnvelope {
     const decrypted = this.decrypt(encryptedPayload, ctx);
     return this.encrypt(decrypted, ctx);
   }

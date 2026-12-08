@@ -216,10 +216,7 @@ export const integrationEvents = pgTable(
       foreignColumns: [integrationConnections.organizationId, integrationConnections.id],
       name: "integration_events_org_conn_fk",
     }).onDelete("cascade"),
-    uniqueIndex("integration_events_conn_ext_id_uq").on(
-      table.connectionId,
-      table.externalEventId,
-    ),
+    uniqueIndex("integration_events_conn_ext_id_uq").on(table.connectionId, table.externalEventId),
     index("integration_events_org_conn_status_idx").on(
       table.organizationId,
       table.connectionId,

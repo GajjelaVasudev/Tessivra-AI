@@ -7,10 +7,7 @@ import type {
 import type { CredentialVault } from "../integrations/credentials.js";
 import { redactSecretText } from "../integrations/credentials.js";
 import type { ConnectorCatalogItemDto, ConnectorRegistry } from "../integrations/registry.js";
-import type {
-  DecryptedCredentialPayload,
-  IntegrationSyncMode,
-} from "../integrations/types.js";
+import type { DecryptedCredentialPayload, IntegrationSyncMode } from "../integrations/types.js";
 import type { IntegrationJobType, IntegrationQueue } from "../jobs/integration-queue.js";
 import { AppError } from "../middleware/error-handler.js";
 

@@ -28,7 +28,11 @@ function isPrivateOrBlockedIpv4(ip: string): boolean {
 function isPrivateOrBlockedIpv6(ip: string): boolean {
   const normalized = ip.toLowerCase();
   if (normalized === "::" || normalized === "::1") return true;
-  if (normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")) {
+  if (
+    normalized.startsWith("fe80:") ||
+    normalized.startsWith("fc") ||
+    normalized.startsWith("fd")
+  ) {
     return true;
   }
   if (normalized.startsWith("::ffff:")) {
@@ -60,11 +64,7 @@ export function validateExternalResourceUrl(
 
   const requireHttps = options.requireHttps ?? true;
   if (requireHttps && parsed.protocol !== "https:") {
-    throw new AppError(
-      400,
-      "INSECURE_EXTERNAL_URL",
-      "External URL must use HTTPS scheme",
-    );
+    throw new AppError(400, "INSECURE_EXTERNAL_URL", "External URL must use HTTPS scheme");
   }
   if (!requireHttps && parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new AppError(400, "INVALID_EXTERNAL_URL", "Unsupported URL scheme");
@@ -79,13 +79,22 @@ export function validateExternalResourceUrl(
   }
 
   const rawHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (!rawHost || BLOCKED_HOSTNAMES.has(rawHost) || rawHost.endsWith(".local") || rawHost.endsWith(".internal")) {
+  if (
+    !rawHost ||
+    BLOCKED_HOSTNAMES.has(rawHost) ||
+    rawHost.endsWith(".local") ||
+    rawHost.endsWith(".internal")
+  ) {
     throw new AppError(400, "SSRF_BLOCKED_HOST", "Blocked internal or metadata hostname");
   }
 
   const ipFamily = net.isIP(rawHost);
   if (ipFamily === 4 && isPrivateOrBlockedIpv4(rawHost)) {
-    throw new AppError(400, "SSRF_BLOCKED_HOST", "Private or link-local IPv4 addresses are blocked");
+    throw new AppError(
+      400,
+      "SSRF_BLOCKED_HOST",
+      "Private or link-local IPv4 addresses are blocked",
+    );
   }
   if (ipFamily === 6 && isPrivateOrBlockedIpv6(rawHost)) {
     throw new AppError(400, "SSRF_BLOCKED_HOST", "Private or loopback IPv6 addresses are blocked");
@@ -115,7 +124,13 @@ export function sanitizeExternalText(raw: string, maxLength = 500): string {
   let out = "";
   for (let i = 0; i < raw.length && out.length < maxLength; i += 1) {
     const code = raw.charCodeAt(i);
-    if ((code >= 0 && code <= 8) || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127) {
+    if (
+      (code >= 0 && code <= 8) ||
+      code === 11 ||
+      code === 12 ||
+      (code >= 14 && code <= 31) ||
+      code === 127
+    ) {
       continue;
     }
     out += raw[i] ?? "";

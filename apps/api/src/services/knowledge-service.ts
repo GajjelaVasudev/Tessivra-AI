@@ -254,7 +254,11 @@ export class KnowledgeService {
   }): Promise<KnowledgeRelationshipDto> {
     const reviewerIdentity = input.reviewerIdentity.trim();
     if (!reviewerIdentity) {
-      throw new AppError(400, "REVIEWER_IDENTITY_REQUIRED", "Authenticated reviewer identity is required");
+      throw new AppError(
+        400,
+        "REVIEWER_IDENTITY_REQUIRED",
+        "Authenticated reviewer identity is required",
+      );
     }
     const updated = await this.repository.decideRelationshipReview({
       relationshipId: input.relationshipId,

@@ -32,7 +32,10 @@ export class DocumentParseWorker {
   private readonly doclingClient: DoclingParserClient;
   private readonly retryLimit: number;
   private readonly runInOrgScope:
-    | ((input: { documentId: string; organizationId?: string }, fn: () => Promise<void>) => Promise<void>)
+    | ((
+        input: { documentId: string; organizationId?: string },
+        fn: () => Promise<void>,
+      ) => Promise<void>)
     | undefined;
   private readonly onParsePublished: ((documentId: string) => Promise<void>) | undefined;
 

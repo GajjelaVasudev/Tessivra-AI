@@ -4,10 +4,7 @@ import type { IntegrationEventRow } from "../db/integration-schema.js";
 import { AppError } from "../middleware/error-handler.js";
 import { redactSensitiveObject } from "./credentials.js";
 import { sanitizeExternalText } from "./security.js";
-import {
-  INTEGRATION_EVENT_TYPES,
-  type NormalizedIntegrationEventInput,
-} from "./types.js";
+import { INTEGRATION_EVENT_TYPES, type NormalizedIntegrationEventInput } from "./types.js";
 
 const DEFAULT_REPLAY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -32,10 +29,7 @@ export class NormalizedEventInboxService {
   private readonly repository: IntegrationRepository;
   private readonly maxEventAgeMs: number;
 
-  constructor(options: {
-    repository: IntegrationRepository;
-    maxEventAgeMs?: number;
-  }) {
+  constructor(options: { repository: IntegrationRepository; maxEventAgeMs?: number }) {
     this.repository = options.repository;
     this.maxEventAgeMs = options.maxEventAgeMs ?? DEFAULT_REPLAY_WINDOW_MS;
   }
