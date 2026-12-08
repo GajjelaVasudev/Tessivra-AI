@@ -3,18 +3,21 @@ import { fileTypeFromBuffer } from "file-type";
 import type { DocumentMimeType } from "../db/schema.js";
 import { AppError } from "../middleware/error-handler.js";
 
-export type AllowedExtension = "pdf" | "docx" | "txt";
+export type AllowedExtension = "pdf" | "docx" | "doc" | "txt" | "csv";
 
 const EXTENSION_TO_MIME: Record<AllowedExtension, DocumentMimeType> = {
   pdf: "application/pdf",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  doc: "application/msword",
   txt: "text/plain",
+  csv: "text/csv",
 };
 
 // Reject directory separators, traversal tokens, Windows reserved chars, and ASCII control chars
 // eslint-disable-next-line no-control-regex
 const DISALLOWED_FILENAME_CHARS = /[/\\<>:"|?*\x00-\x1f\x7f]/;
 const ZIP_LOCAL_FILE_HEADER = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const OLE2_COMPOUND_FILE_HEADER = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 
 export interface ValidatedUpload {
   filename: string;
@@ -46,16 +49,16 @@ export function sanitizeAndValidateFilename(rawName: string): {
     throw new AppError(
       400,
       "UNSUPPORTED_FILE_TYPE",
-      "File must have a supported extension (.pdf, .docx, .txt)",
+      "File must have a supported extension (.pdf, .docx, .doc, .txt, .csv)",
     );
   }
 
   const ext = trimmed.slice(lastDot + 1).toLowerCase();
-  if (ext !== "pdf" && ext !== "docx" && ext !== "txt") {
+  if (ext !== "pdf" && ext !== "docx" && ext !== "doc" && ext !== "txt" && ext !== "csv") {
     throw new AppError(
       400,
       "UNSUPPORTED_FILE_TYPE",
-      "Unsupported file extension. Allowed formats: PDF, DOCX, TXT",
+      "Unsupported file extension. Allowed formats: PDF, DOCX, DOC, TXT, CSV",
     );
   }
 
@@ -132,8 +135,21 @@ export async function validateUploadedFile(input: {
         "File content does not match a valid DOCX signature",
       );
     }
+  } else if (extension === "doc") {
+    const hasOle2Signature =
+      input.buffer.length >= 8 && input.buffer.subarray(0, 8).equals(OLE2_COMPOUND_FILE_HEADER);
+    const mimeStr: string | undefined = detected?.mime;
+    const validOle2Mime =
+      !mimeStr || mimeStr === "application/x-cfb" || mimeStr === "application/msword";
+    if (!hasOle2Signature || !validOle2Mime) {
+      throw new AppError(
+        400,
+        "INVALID_FILE_SIGNATURE",
+        "File content does not match a valid DOC signature",
+      );
+    }
   } else {
-    // Plain text must not carry any binary magic signature and must decode as clean UTF-8 text
+    // Plain text / CSV must not carry any binary magic signature and must decode as clean UTF-8 text
     if (detected !== undefined) {
       throw new AppError(
         400,

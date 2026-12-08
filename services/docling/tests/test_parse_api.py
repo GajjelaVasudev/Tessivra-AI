@@ -254,3 +254,31 @@ def test_missing_pdf_page_reports_partial_success_and_coverage(client: TestClien
     assert payload["pageCoverage"]["failedPages"] == [2]
     assert payload["pageCoverage"]["coverageRatio"] == 0.5
     assert any("Missing or unparsed PDF page(s): 2" in w for w in payload["warnings"])
+
+
+def test_parse_csv_and_legacy_doc_cleanly(client: TestClient) -> None:
+    token = get_settings().internal_token
+    csv_bytes = b"Policy,Window,Exception\nRefunds,14 calendar days,Digital goods non-refundable\n"
+    csv_res = client.post(
+        "/internal/parse",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("refund-matrix.csv", csv_bytes, "text/csv")},
+        data={"mime_type": "text/csv"},
+    )
+    assert csv_res.status_code == 200, csv_res.text
+    csv_payload = csv_res.json()
+    assert csv_payload["doclingStatus"] == "success"
+    assert any("14 calendar days" in s["content"] for s in csv_payload["sections"])
+
+    doc_header = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 32
+    doc_body = b"Customers receive a full refund within 7 calendar days for unopened goods."
+    doc_res = client.post(
+        "/internal/parse",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("legacy-policy.doc", doc_header + doc_body, "application/msword")},
+        data={"mime_type": "application/msword"},
+    )
+    assert doc_res.status_code == 200, doc_res.text
+    doc_payload = doc_res.json()
+    assert doc_payload["doclingStatus"] == "success"
+    assert any("7 calendar days" in s["content"] for s in doc_payload["sections"])

@@ -20,6 +20,10 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 
+# Playwright outputs
+test-results/
+playwright-report/
+
 # Python sidecar virtual environment & caches
 services/docling/.venv/
 **/__pycache__/

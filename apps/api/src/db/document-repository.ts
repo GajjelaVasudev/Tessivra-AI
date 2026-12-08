@@ -931,6 +931,6 @@ export class DrizzleDocumentRepository implements DocumentRepository {
 }
 
 function deriveLogicalTitle(filename: string): string {
-  const withoutExt = filename.replace(/\.(pdf|docx|txt)$/i, "").trim();
+  const withoutExt = filename.replace(/\.(pdf|docx|doc|txt|csv)$/i, "").trim();
   return withoutExt.slice(0, 255) || filename.slice(0, 255);
 }

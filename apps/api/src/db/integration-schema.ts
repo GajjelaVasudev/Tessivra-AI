@@ -284,3 +284,38 @@ export const externalResourceMappings = pgTable(
 );
 
 export type ExternalResourceMappingRow = typeof externalResourceMappings.$inferSelect;
+
+export const integrationOauthStates = pgTable(
+  "integration_oauth_states",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    userId: text("user_id").notNull(),
+    connectorType: text("connector_type").notNull(),
+    connectionId: uuid("connection_id"),
+    stateHash: text("state_hash").notNull(),
+    encryptedPkceVerifier: text("encrypted_pkce_verifier").notNull(),
+    oauthScopeProfile: text("oauth_scope_profile").notNull().default("drive.file"),
+    requestedScopes: jsonb("requested_scopes").$type<string[]>().notNull().default([]),
+    connectionName: text("connection_name").notNull(),
+    redirectUri: text("redirect_uri").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.organizationId, table.connectionId],
+      foreignColumns: [integrationConnections.organizationId, integrationConnections.id],
+      name: "integration_oauth_states_org_conn_fk",
+    }).onDelete("cascade"),
+    uniqueIndex("integration_oauth_states_hash_uq").on(table.stateHash),
+    index("integration_oauth_states_org_expires_idx").on(table.organizationId, table.expiresAt),
+    check(
+      "integration_oauth_states_scope_chk",
+      sql`${table.oauthScopeProfile} IN ('drive.file', 'drive.readonly')`,
+    ),
+  ],
+);
+
+export type IntegrationOauthStateRow = typeof integrationOauthStates.$inferSelect;

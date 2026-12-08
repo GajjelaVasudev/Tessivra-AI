@@ -30,7 +30,9 @@ const tsvector = customType<{ data: string }>({
 export const ALLOWED_DOCUMENT_MIME_TYPES = [
   "application/pdf",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/msword",
   "text/plain",
+  "text/csv",
 ] as const;
 
 export const DOCUMENT_STATUSES = [
@@ -345,7 +347,7 @@ export const documents = pgTable(
     check("documents_filename_len_chk", sql`char_length(${table.filename}) BETWEEN 1 AND 255`),
     check(
       "documents_mime_type_chk",
-      sql`${table.mimeType} IN ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain')`,
+      sql`${table.mimeType} IN ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/msword', 'text/plain', 'text/csv')`,
     ),
     check(
       "documents_size_bytes_chk",

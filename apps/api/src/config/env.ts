@@ -44,6 +44,46 @@ const EnvSchema = z
       .default("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
     INTEGRATION_ACTIVE_KEY_ID: z.string().trim().min(1).max(32).default("v1"),
     INTEGRATION_ENCRYPTION_KEYS_JSON: z.string().trim().optional().default(""),
+    GOOGLE_CLIENT_ID: z.string().trim().optional().default(""),
+    GOOGLE_CLIENT_SECRET: z.string().trim().optional().default(""),
+    GOOGLE_OAUTH_REDIRECT_URI: z
+      .string()
+      .trim()
+      .optional()
+      .default("http://localhost:4000/api/integrations/google-drive/oauth/callback")
+      .refine((val) => {
+        if (!val) return true;
+        try {
+          const u = new URL(val);
+          return u.protocol === "http:" || u.protocol === "https:";
+        } catch {
+          return false;
+        }
+      }, "GOOGLE_OAUTH_REDIRECT_URI must be a valid HTTP or HTTPS URL"),
+    GOOGLE_OAUTH_STATE_SECRET: z
+      .string()
+      .trim()
+      .optional()
+      .default("")
+      .refine(
+        (val) => !val || val.length >= 32,
+        "GOOGLE_OAUTH_STATE_SECRET must be at least 32 characters when provided",
+      ),
+    GOOGLE_WEBHOOK_BASE_URL: z
+      .string()
+      .trim()
+      .optional()
+      .default("")
+      .refine((val) => {
+        if (!val) return true;
+        try {
+          const u = new URL(val);
+          return u.protocol === "https:" || u.protocol === "http:";
+        } catch {
+          return false;
+        }
+      }, "GOOGLE_WEBHOOK_BASE_URL must be a valid URL"),
+    GOOGLE_DRIVE_MAX_SYNC_FILES: z.coerce.number().int().min(1).max(5000).default(250),
     UPLOAD_STORAGE_DIR: z
       .string()
       .trim()
@@ -110,6 +150,34 @@ const EnvSchema = z
         code: "custom",
         path: ["INTEGRATION_ENCRYPTION_KEY"],
         message: "INTEGRATION_ENCRYPTION_KEY must be explicitly configured in production",
+      });
+    }
+    const hasGoogleClientId = data.GOOGLE_CLIENT_ID.length > 0;
+    const hasGoogleClientSecret = data.GOOGLE_CLIENT_SECRET.length > 0;
+    if (hasGoogleClientId !== hasGoogleClientSecret) {
+      ctx.addIssue({
+        code: "custom",
+        path: [hasGoogleClientId ? "GOOGLE_CLIENT_SECRET" : "GOOGLE_CLIENT_ID"],
+        message: "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must both be set together",
+      });
+    }
+    if (hasGoogleClientId && !data.GOOGLE_OAUTH_REDIRECT_URI) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["GOOGLE_OAUTH_REDIRECT_URI"],
+        message: "GOOGLE_OAUTH_REDIRECT_URI is required when Google OAuth is configured",
+      });
+    }
+    if (
+      data.NODE_ENV === "production" &&
+      hasGoogleClientId &&
+      data.GOOGLE_OAUTH_STATE_SECRET.length < 32
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["GOOGLE_OAUTH_STATE_SECRET"],
+        message:
+          "GOOGLE_OAUTH_STATE_SECRET must be explicitly configured (>=32 chars) in production when Google OAuth is enabled",
       });
     }
   });
