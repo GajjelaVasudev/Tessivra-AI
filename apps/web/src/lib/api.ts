@@ -1019,14 +1019,62 @@ export async function createIntegrationConnection(input: {
   return body.connection;
 }
 
-export async function getIntegrationConnectionStatus(
-  connectionId: string,
-  signal?: AbortSignal,
-): Promise<{
+export interface DriveFolderItem {
+  id: string;
+  name: string;
+  parents: string[];
+  driveId: string | null;
+  modifiedTime: string | null;
+  webViewLink: string | null;
+}
+
+export interface IntegrationCheckpointSummary {
+  hasIncrementalCursor: boolean;
+  lastCursorSyncAt: string | null;
+  watchChannelActive: boolean;
+  watchChannelExpiresAt: string | null;
+}
+
+export interface IntegrationResourceCounts {
+  active: number;
+  deleted: number;
+  excluded: number;
+  accessLost: number;
+}
+
+export interface IntegrationResourceMappingItem {
+  id: string;
+  externalResourceId: string;
+  externalResourceType: string;
+  documentId: string | null;
+  logicalDocumentId: string | null;
+  externalRevision: string | null;
+  syncState: string;
+  sourceModifiedAt: string | null;
+  lastIngestedAt: string | null;
+  title: string | null;
+}
+
+export interface IntegrationConnectionStatusPayload {
   connection: IntegrationConnectionItem;
   recentRuns: IntegrationSyncRunItem[];
   recentErrors: IntegrationEventItem[];
-}> {
+  checkpointSummary?: IntegrationCheckpointSummary;
+  resourceCounts?: IntegrationResourceCounts;
+}
+
+export interface IntegrationConnectionDetailPayload {
+  connection: IntegrationConnectionItem;
+  recentRuns: IntegrationSyncRunItem[];
+  recentEvents: IntegrationEventItem[];
+  checkpointSummary?: IntegrationCheckpointSummary;
+  syncedResources?: IntegrationResourceMappingItem[];
+}
+
+export async function getIntegrationConnectionStatus(
+  connectionId: string,
+  signal?: AbortSignal,
+): Promise<IntegrationConnectionStatusPayload> {
   const res = await apiFetch(
     `/api/integrations/connections/${encodeURIComponent(connectionId)}/status`,
     signal ? { signal } : undefined,
@@ -1037,11 +1085,118 @@ export async function getIntegrationConnectionStatus(
       errBody.error?.message ?? `Failed to load connection status (HTTP ${String(res.status)})`,
     );
   }
+  return (await res.json()) as IntegrationConnectionStatusPayload;
+}
+
+export async function getIntegrationConnectionDetail(
+  connectionId: string,
+  signal?: AbortSignal,
+): Promise<IntegrationConnectionDetailPayload> {
+  const res = await apiFetch(
+    `/api/integrations/connections/${encodeURIComponent(connectionId)}`,
+    signal ? { signal } : undefined,
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to load connection details (HTTP ${String(res.status)})`,
+    );
+  }
+  return (await res.json()) as IntegrationConnectionDetailPayload;
+}
+
+export async function startGoogleDriveOAuth(input?: {
+  connectionId?: string;
+  connectionName?: string;
+  scopeProfile?: "drive.file" | "drive.readonly";
+}): Promise<{
+  authorizationUrl: string;
+  state: string;
+  expiresAt: string;
+  scopeProfile: "drive.file" | "drive.readonly";
+}> {
+  const res = await apiFetch("/api/integrations/google-drive/oauth/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input ?? {}),
+  });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to start Google OAuth (HTTP ${String(res.status)})`,
+    );
+  }
   return (await res.json()) as {
-    connection: IntegrationConnectionItem;
-    recentRuns: IntegrationSyncRunItem[];
-    recentErrors: IntegrationEventItem[];
+    authorizationUrl: string;
+    state: string;
+    expiresAt: string;
+    scopeProfile: "drive.file" | "drive.readonly";
   };
+}
+
+export async function listGoogleDriveFolders(
+  connectionId: string,
+  opts?: { parentFolderId?: string; query?: string; pageToken?: string; signal?: AbortSignal },
+): Promise<{ folders: DriveFolderItem[]; nextPageToken: string | null }> {
+  const params = new URLSearchParams();
+  if (opts?.parentFolderId) params.set("parentFolderId", opts.parentFolderId);
+  if (opts?.query) params.set("query", opts.query);
+  if (opts?.pageToken) params.set("pageToken", opts.pageToken);
+  const qs = params.toString();
+  const res = await apiFetch(
+    `/api/integrations/connections/${encodeURIComponent(connectionId)}/folders${qs ? `?${qs}` : ""}`,
+    opts?.signal ? { signal: opts.signal } : undefined,
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to list Google Drive folders (HTTP ${String(res.status)})`,
+    );
+  }
+  return (await res.json()) as { folders: DriveFolderItem[]; nextPageToken: string | null };
+}
+
+export async function updateGoogleDriveFolders(
+  connectionId: string,
+  input: { folderIds: string[]; includeSubfolders?: boolean },
+): Promise<IntegrationConnectionItem> {
+  const res = await apiFetch(
+    `/api/integrations/connections/${encodeURIComponent(connectionId)}/folders`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to save folder selection (HTTP ${String(res.status)})`,
+    );
+  }
+  const body = (await res.json()) as { connection: IntegrationConnectionItem };
+  return body.connection;
+}
+
+export async function registerGoogleDriveWatch(
+  connectionId: string,
+): Promise<{ channelId: string; expiresAt: string | null }> {
+  const res = await apiFetch(
+    `/api/integrations/connections/${encodeURIComponent(connectionId)}/watch`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    },
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ??
+        `Failed to register Drive watch channel (HTTP ${String(res.status)})`,
+    );
+  }
+  return (await res.json()) as { channelId: string; expiresAt: string | null };
 }
 
 export async function triggerIntegrationSync(

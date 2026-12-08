@@ -17,7 +17,7 @@ import {
 } from "@/lib/api";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
-const ALLOWED_EXTENSIONS = [".pdf", ".docx", ".txt"];
+const ALLOWED_EXTENSIONS = [".pdf", ".docx", ".doc", ".txt", ".csv"];
 const POLL_INTERVAL_MS = 2000;
 
 function formatBytes(bytes: number): string {
@@ -31,7 +31,9 @@ function formatMimeLabel(mimeType: string): string {
   if (mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
     return "DOCX";
   }
+  if (mimeType === "application/msword") return "DOC";
   if (mimeType === "text/plain") return "TXT";
+  if (mimeType === "text/csv") return "CSV";
   return mimeType;
 }
 
@@ -155,7 +157,7 @@ export function DocumentsPage() {
     const lower = file.name.toLowerCase();
     const hasAllowedExt = ALLOWED_EXTENSIONS.some((ext) => lower.endsWith(ext));
     if (!hasAllowedExt) {
-      setErrorMessage("Unsupported file type. Please select a PDF, DOCX, or TXT file.");
+      setErrorMessage("Unsupported file type. Please select a PDF, DOCX, DOC, TXT, or CSV file.");
       return;
     }
 
@@ -278,8 +280,8 @@ export function DocumentsPage() {
       <div>
         <h2 className="text-xl font-semibold">Documents</h2>
         <p className="text-sm text-muted-foreground">
-          Upload and parse organizational policies, SOPs, and text documents (PDF, DOCX, TXT up to
-          20 MB).
+          Upload and parse organizational policies, SOPs, and tabular/text documents (PDF, DOCX,
+          DOC, TXT, CSV up to 20 MB).
         </p>
       </div>
 
@@ -302,13 +304,13 @@ export function DocumentsPage() {
             <UploadCloud className="mb-3 h-8 w-8 text-primary" />
             <p className="text-sm font-medium">Drag and drop a policy or SOP document here</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Supported formats: PDF, DOCX, TXT &middot; Max 20 MB
+              Supported formats: PDF, DOCX, DOC, TXT, CSV &middot; Max 20 MB
             </p>
             <input
               ref={fileInputRef}
               data-testid="file-input"
               type="file"
-              accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+              accept=".pdf,.docx,.doc,.txt,.csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,text/plain,text/csv"
               className="hidden"
               onChange={(event) => {
                 const chosen = event.target.files?.[0];

@@ -34,8 +34,23 @@ type ActiveTab = "documents" | "claims" | "changes" | "integrations" | "health";
 type LoadState<T> =
   { status: "loading" } | { status: "success"; data: T } | { status: "error"; message: string };
 
+function getInitialTab(): ActiveTab {
+  if (typeof window === "undefined") return "documents";
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  if (
+    tab === "documents" ||
+    tab === "claims" ||
+    tab === "changes" ||
+    tab === "integrations" ||
+    tab === "health"
+  ) {
+    return tab;
+  }
+  return "documents";
+}
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("documents");
+  const [activeTab, setActiveTab] = useState<ActiveTab>(getInitialTab);
   const [sessionState, setSessionState] = useState<LoadState<SessionContextPayload>>({
     status: "loading",
   });

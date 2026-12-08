@@ -108,7 +108,7 @@ function mockBaseFetch(
         organizationId: "org-test",
         connectorType: "google_drive",
         connectionName: "Corporate Policy Drive",
-        externalAccountId: null,
+        externalAccountId: "policy-admin@acme.test",
         status: "pending",
         grantedScopes: ["https://www.googleapis.com/auth/drive.file"],
         config: { oauthScopeProfile: "drive.file", includeSharedDrives: true },
@@ -116,7 +116,7 @@ function mockBaseFetch(
         lastSyncAttemptAt: null,
         lastErrorCode: null,
         lastErrorMessage: null,
-        hasActiveCredential: false,
+        hasActiveCredential: true,
         disconnectedAt: null,
         createdAt: "2026-12-08T00:00:00.000Z",
         updatedAt: "2026-12-08T00:00:00.000Z",
@@ -130,15 +130,87 @@ function mockBaseFetch(
       );
     }
 
+    if (url.includes("/api/integrations/google-drive/oauth/start") && init?.method === "POST") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=s1",
+            state: "s1",
+            expiresAt: "2026-12-08T01:00:00.000Z",
+            scopeProfile: "drive.file",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (
+      url.includes("/api/integrations/connections/conn-1/folders") &&
+      (!init?.method || init.method === "GET")
+    ) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            folders: [
+              {
+                id: "folder-policies",
+                name: "Corporate Policies",
+                parents: ["root"],
+                driveId: null,
+                modifiedTime: "2026-12-08T00:00:00.000Z",
+                webViewLink: null,
+              },
+            ],
+            nextPageToken: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/integrations/connections/conn-1/folders") && init?.method === "PUT") {
+      connections = connections.map((c) => ({
+        ...c,
+        status: "active",
+        config: {
+          ...(c.config as Record<string, unknown>),
+          folderAllowList: ["folder-policies"],
+          selectedFolders: [{ id: "folder-policies", name: "Corporate Policies" }],
+          includeSubfolders: true,
+        },
+      }));
+      return Promise.resolve(
+        new Response(JSON.stringify({ connection: connections[0] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (url.includes("/api/integrations/connections/conn-1/watch") && init?.method === "POST") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            channelId: "ch-drive-1",
+            expiresAt: "2026-12-14T00:00:00.000Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
     if (url.includes("/api/integrations/connections/conn-1/sync") && init?.method === "POST") {
+      const rawBody = typeof init.body === "string" ? init.body : "";
+      const parsedBody = rawBody ? (JSON.parse(rawBody) as { mode?: string }) : {};
+      const syncMode = parsedBody.mode ?? "validation";
       const run = {
-        id: "sync-run-1",
+        id: `sync-run-${syncMode}`,
         connectionId: "conn-1",
-        syncMode: "validation",
+        syncMode,
         status: "succeeded",
         triggerEventId: null,
-        itemsSeen: 0,
-        itemsIngested: 0,
+        itemsSeen: syncMode === "initial" ? 3 : 0,
+        itemsIngested: syncMode === "initial" ? 3 : 0,
         itemsSkipped: 0,
         itemsFailed: 0,
         errorCode: null,
@@ -147,7 +219,8 @@ function mockBaseFetch(
         completedAt: "2026-12-08T00:00:02.000Z",
         createdAt: "2026-12-08T00:00:01.000Z",
       };
-      syncRuns = [run];
+      syncRuns = [run, ...syncRuns];
+      connections = connections.map((c) => ({ ...c, status: "active" }));
       return Promise.resolve(
         new Response(JSON.stringify({ run }), {
           status: 202,
@@ -176,6 +249,47 @@ function mockBaseFetch(
             connection: connections[0],
             recentRuns: syncRuns,
             recentErrors: [],
+            checkpointSummary: {
+              hasIncrementalCursor: syncRuns.some((r) => r.syncMode === "initial"),
+              lastCursorSyncAt: "2026-12-08T00:00:02.000Z",
+              watchChannelActive: false,
+              watchChannelExpiresAt: null,
+            },
+            resourceCounts: {
+              active: syncRuns.some((r) => r.syncMode === "initial") ? 3 : 0,
+              deleted: 0,
+              excluded: 0,
+              accessLost: 0,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("/api/integrations/connections/conn-1")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            connection: connections[0],
+            recentRuns: syncRuns,
+            recentEvents: [],
+            syncedResources: syncRuns.some((r) => r.syncMode === "initial")
+              ? [
+                  {
+                    id: "map-1",
+                    externalResourceId: "drive-file-1",
+                    externalResourceType: "google_doc",
+                    documentId: "doc-1",
+                    logicalDocumentId: "log-1",
+                    externalRevision: "rev-1",
+                    syncState: "active",
+                    sourceModifiedAt: "2026-12-08T00:00:00.000Z",
+                    lastIngestedAt: "2026-12-08T00:00:02.000Z",
+                    title: "Refund Policy.docx",
+                  },
+                ]
+              : [],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
@@ -1068,11 +1182,23 @@ describe("App navigation, health status, and documents page", () => {
     expect(screen.getByText(/MVP uses non-restricted drive\.file scope/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Add Google Drive Configuration/i }));
-    expect(await screen.findByText(/Ready for M1 OAuth & sync activation/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Connect via Google OAuth to authorize folders and sync documents/i),
+    ).toBeInTheDocument();
     expect(await screen.findByText("Corporate Policy Drive")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Validate$/i }));
-    expect(await screen.findByText(/Validation sync job/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Google Drive validation sync job/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Browse Drive Folders/i }));
+    const folderCheckbox = await screen.findByLabelText(/Corporate Policies/i);
+    fireEvent.click(folderCheckbox);
+    fireEvent.click(screen.getByRole("button", { name: /Save Selected Folders/i }));
+    expect(await screen.findByText(/Saved 1 authorized folder/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Initial Sync$/i }));
+    expect(await screen.findByText(/Google Drive initial sync job/i)).toBeInTheDocument();
+    expect(await screen.findByText("Refund Policy.docx")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Disconnect$/i }));
     expect(await screen.findByText(/Disconnected "Corporate Policy Drive"/i)).toBeInTheDocument();

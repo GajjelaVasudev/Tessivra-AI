@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type SyntheticEvent } from "react";
 import {
   AlertTriangle,
+  Bell,
   CheckCircle2,
+  FolderOpen,
   Link2,
   PlugZap,
   RefreshCw,
@@ -14,13 +16,22 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import {
   createIntegrationConnection,
   disconnectIntegrationConnection,
+  getIntegrationConnectionDetail,
   getIntegrationConnectionStatus,
   listConnectors,
+  listGoogleDriveFolders,
   listIntegrationConnections,
+  registerGoogleDriveWatch,
+  startGoogleDriveOAuth,
   triggerIntegrationSync,
+  updateGoogleDriveFolders,
   type ConnectorCatalogItem,
+  type DriveFolderItem,
+  type IntegrationCheckpointSummary,
   type IntegrationConnectionItem,
   type IntegrationEventItem,
+  type IntegrationResourceCounts,
+  type IntegrationResourceMappingItem,
   type IntegrationSyncRunItem,
 } from "@/lib/api";
 
@@ -42,12 +53,49 @@ function statusBadgeVariant(
   return "secondary";
 }
 
+interface SelectedFolderEntry {
+  id: string;
+  name?: string;
+  driveId?: string | null;
+}
+
+function readSelectedFolders(config: Record<string, unknown>): SelectedFolderEntry[] {
+  const rawSelected: unknown = config.selectedFolders;
+  if (Array.isArray(rawSelected) && rawSelected.length > 0) {
+    const out: SelectedFolderEntry[] = [];
+    for (const item of rawSelected as unknown[]) {
+      if (item && typeof item === "object" && "id" in item && typeof item.id === "string") {
+        const entry = item as { id: string; name?: unknown; driveId?: unknown };
+        out.push({
+          id: entry.id,
+          ...(typeof entry.name === "string" ? { name: entry.name } : {}),
+          driveId: typeof entry.driveId === "string" ? entry.driveId : null,
+        });
+      }
+    }
+    return out;
+  }
+  const allowList = config.folderAllowList;
+  if (Array.isArray(allowList)) {
+    return allowList
+      .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      .map((id) => ({ id }));
+  }
+  return [];
+}
+
 export function IntegrationsPage({ canManage }: { canManage: boolean }) {
   const [connectors, setConnectors] = useState<ConnectorCatalogItem[]>([]);
   const [connections, setConnections] = useState<IntegrationConnectionItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [recentRuns, setRecentRuns] = useState<IntegrationSyncRunItem[]>([]);
   const [recentErrors, setRecentErrors] = useState<IntegrationEventItem[]>([]);
+  const [checkpointSummary, setCheckpointSummary] = useState<IntegrationCheckpointSummary | null>(
+    null,
+  );
+  const [resourceCounts, setResourceCounts] = useState<IntegrationResourceCounts | null>(null);
+  const [syncedResources, setSyncedResources] = useState<IntegrationResourceMappingItem[]>([]);
+
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -58,6 +106,36 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
   );
   const [includeSharedDrives, setIncludeSharedDrives] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+
+  // Google Drive Folder Browser states
+  const [folders, setFolders] = useState<DriveFolderItem[]>([]);
+  const [foldersNextToken, setFoldersNextToken] = useState<string | null>(null);
+  const [folderQuery, setFolderQuery] = useState("");
+  const [loadingFolders, setLoadingFolders] = useState(false);
+  const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([]);
+  const [manualFolderId, setManualFolderId] = useState("");
+  const [includeSubfolders, setIncludeSubfolders] = useState(true);
+  const [savingFolders, setSavingFolders] = useState(false);
+
+  const selectedConnection = connections.find((c) => c.id === selectedId) ?? null;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const oauthState = params.get("oauth");
+    const oauthConnId = params.get("connectionId");
+    const reason = params.get("reason");
+    if (oauthState === "connected") {
+      setStatusMessage("Google Drive account connected cleanly via OAuth.");
+      if (oauthConnId) {
+        setSelectedId(oauthConnId);
+      }
+    } else if (oauthState === "error") {
+      setErrorMessage(
+        `Google Drive OAuth was not completed (${reason ?? "authorization rejected"}).`,
+      );
+    }
+  }, []);
 
   const loadOverview = useCallback(
     async (signal?: AbortSignal) => {
@@ -86,10 +164,23 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
 
   const loadConnectionStatus = useCallback(async (connectionId: string, signal?: AbortSignal) => {
     try {
-      const status = await getIntegrationConnectionStatus(connectionId, signal);
+      const [status, detail] = await Promise.all([
+        getIntegrationConnectionStatus(connectionId, signal),
+        getIntegrationConnectionDetail(connectionId, signal).catch(() => null),
+      ]);
       if (signal?.aborted) return;
       setRecentRuns(status.recentRuns);
       setRecentErrors(status.recentErrors);
+      setCheckpointSummary(status.checkpointSummary ?? detail?.checkpointSummary ?? null);
+      setResourceCounts(status.resourceCounts ?? null);
+      setSyncedResources(detail?.syncedResources ?? []);
+      const cfgFolders = readSelectedFolders(status.connection.config);
+      setSelectedFolderIds(cfgFolders.map((f) => f.id));
+      setIncludeSubfolders(
+        typeof status.connection.config.includeSubfolders === "boolean"
+          ? status.connection.config.includeSubfolders
+          : true,
+      );
     } catch {
       // Keep UI clean if connection was just disconnected or removed
     }
@@ -107,6 +198,12 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
     if (!selectedId) {
       setRecentRuns([]);
       setRecentErrors([]);
+      setCheckpointSummary(null);
+      setResourceCounts(null);
+      setSyncedResources([]);
+      setFolders([]);
+      setFoldersNextToken(null);
+      setSelectedFolderIds([]);
       return;
     }
     const controller = new AbortController();
@@ -115,6 +212,24 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
       controller.abort();
     };
   }, [selectedId, loadConnectionStatus]);
+
+  const handleConnectGoogleOAuth = async (reconnectConnectionId?: string) => {
+    setSubmitting(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await startGoogleDriveOAuth({
+        ...(reconnectConnectionId ? { connectionId: reconnectConnectionId } : {}),
+        connectionName: connectionName.trim() || "Corporate Policy Drive",
+        scopeProfile: oauthScopeProfile,
+      });
+      window.location.assign(res.authorizationUrl);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to start Google OAuth flow");
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleCreateGoogleDrive = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -138,7 +253,7 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
       setConnections((prev) => [created, ...prev]);
       setSelectedId(created.id);
       setStatusMessage(
-        `Connection "${created.connectionName}" configured. Ready for M1 OAuth & sync activation.`,
+        `Connection "${created.connectionName}" configured. Connect via Google OAuth to authorize folders and sync documents.`,
       );
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to configure connection");
@@ -147,16 +262,90 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
     }
   };
 
-  const handleValidateSync = async (connectionId: string) => {
+  const handleBrowseFolders = async (appendPageToken?: string) => {
+    if (!selectedId) return;
+    setLoadingFolders(true);
+    setErrorMessage(null);
+    try {
+      const res = await listGoogleDriveFolders(selectedId, {
+        ...(folderQuery.trim() ? { query: folderQuery.trim() } : {}),
+        ...(appendPageToken ? { pageToken: appendPageToken } : {}),
+      });
+      setFolders((prev) => (appendPageToken ? [...prev, ...res.folders] : res.folders));
+      setFoldersNextToken(res.nextPageToken);
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to load accessible Google Drive folders",
+      );
+    } finally {
+      setLoadingFolders(false);
+    }
+  };
+
+  const handleToggleFolderSelection = (folderId: string) => {
+    setSelectedFolderIds((prev) =>
+      prev.includes(folderId) ? prev.filter((id) => id !== folderId) : [...prev, folderId],
+    );
+  };
+
+  const handleSaveSelectedFolders = async () => {
+    if (!selectedId) return;
+    const merged = Array.from(
+      new Set([...selectedFolderIds, ...(manualFolderId.trim() ? [manualFolderId.trim()] : [])]),
+    );
+    if (merged.length === 0) {
+      setErrorMessage("Select or enter at least one Google Drive folder ID.");
+      return;
+    }
+    setSavingFolders(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const result = await triggerIntegrationSync(connectionId, "validation");
-      setStatusMessage(`Validation sync job (${result.run.status}) queued cleanly.`);
+      const updated = await updateGoogleDriveFolders(selectedId, {
+        folderIds: merged,
+        includeSubfolders,
+      });
+      setConnections((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setSelectedFolderIds(merged);
+      setManualFolderId("");
+      setStatusMessage(`Saved ${String(merged.length)} authorized folder(s) for synchronization.`);
+      await loadConnectionStatus(selectedId);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to save folder selection");
+    } finally {
+      setSavingFolders(false);
+    }
+  };
+
+  const handleSyncMode = async (
+    connectionId: string,
+    mode: "validation" | "initial" | "incremental",
+  ) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await triggerIntegrationSync(connectionId, mode);
+      setStatusMessage(`Google Drive ${mode} sync job (${result.run.status}) queued cleanly.`);
       await loadOverview();
       await loadConnectionStatus(connectionId);
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to trigger synchronization");
+    }
+  };
+
+  const handleRegisterWatch = async (connectionId: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await registerGoogleDriveWatch(connectionId);
+      setStatusMessage(
+        `Registered push watch channel (${res.channelId}) expiring ${res.expiresAt ? new Date(res.expiresAt).toLocaleString() : "soon"}.`,
+      );
+      await loadConnectionStatus(connectionId);
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to register Google Drive watch channel",
+      );
     }
   };
 
@@ -172,6 +361,8 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to disconnect integration");
     }
   };
+
+  const latestFailedCount = recentRuns[0]?.itemsFailed ?? 0;
 
   return (
     <div className="space-y-6">
@@ -217,7 +408,7 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
               Available Integrations
             </CardTitle>
             <CardDescription>
-              Registered connector adapters and Google Drive M1 readiness contracts.
+              Registered connector adapters, Google OAuth scope guidance, and setup controls.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -310,10 +501,21 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
                     Include Shared Drives
                   </label>
                 </div>
-                <Button type="submit" disabled={submitting} className="w-full">
-                  <Link2 className="h-4 w-4" />
-                  {submitting ? "Saving..." : "Add Google Drive Configuration"}
-                </Button>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      void handleConnectGoogleOAuth();
+                    }}
+                  >
+                    <Link2 className="h-4 w-4" />
+                    Connect Google Drive
+                  </Button>
+                  <Button type="submit" variant="outline" disabled={submitting}>
+                    {submitting ? "Saving..." : "Add Google Drive Configuration"}
+                  </Button>
+                </div>
               </form>
             )}
           </CardContent>
@@ -326,7 +528,7 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
               Connected Applications
             </CardTitle>
             <CardDescription>
-              Active organization connections, sync telemetry, and error diagnostics.
+              Active organization connections, folder scope, sync telemetry, and error diagnostics.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -355,7 +557,9 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
                           {conn.connectionName}
                         </button>
                         <div className="text-xs text-muted-foreground">
-                          Type: {conn.connectorType} · Last sync:{" "}
+                          Type: {conn.connectorType}
+                          {conn.externalAccountId ? ` · Account: ${conn.externalAccountId}` : ""}
+                          {" · "}Last sync:{" "}
                           {conn.lastSyncAt ? new Date(conn.lastSyncAt).toLocaleString() : "Never"}
                         </div>
                       </div>
@@ -378,12 +582,56 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
                           variant="outline"
                           className="h-7 px-2.5 text-xs"
                           onClick={() => {
-                            void handleValidateSync(conn.id);
+                            void handleSyncMode(conn.id, "validation");
                           }}
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           Validate
                         </Button>
+                        {conn.hasActiveCredential && conn.status === "active" && (
+                          <>
+                            <Button
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => {
+                                void handleSyncMode(conn.id, "initial");
+                              }}
+                            >
+                              Initial Sync
+                            </Button>
+                            <Button
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => {
+                                void handleSyncMode(conn.id, "incremental");
+                              }}
+                            >
+                              Incremental Sync
+                            </Button>
+                            <Button
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => {
+                                void handleRegisterWatch(conn.id);
+                              }}
+                            >
+                              <Bell className="h-3.5 w-3.5" />
+                              Enable Watch
+                            </Button>
+                          </>
+                        )}
+                        {(!conn.hasActiveCredential || conn.status === "revoked") && (
+                          <Button
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs"
+                            onClick={() => {
+                              void handleConnectGoogleOAuth(conn.id);
+                            }}
+                          >
+                            <Link2 className="h-3.5 w-3.5" />
+                            Reconnect Google
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           className="h-7 px-2.5 text-xs text-destructive hover:text-destructive"
@@ -401,34 +649,220 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
               </div>
             )}
 
-            {selectedId && (
-              <div className="space-y-2 border-t border-border pt-3">
-                <div className="text-xs font-medium text-muted-foreground">
-                  Recent Sync Activity &amp; Errors
+            {selectedConnection && (
+              <div className="space-y-4 border-t border-border pt-4">
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                  <div className="rounded border border-border p-2">
+                    <div className="text-muted-foreground">Incremental Cursor</div>
+                    <div className="font-medium">
+                      {checkpointSummary?.hasIncrementalCursor ? "Active" : "Pending Initial Sync"}
+                    </div>
+                  </div>
+                  <div className="rounded border border-border p-2">
+                    <div className="text-muted-foreground">Webhook Watch</div>
+                    <div className="font-medium">
+                      {checkpointSummary?.watchChannelActive ? "Subscribed" : "Off"}
+                    </div>
+                  </div>
+                  <div className="rounded border border-border p-2">
+                    <div className="text-muted-foreground">Imported Docs</div>
+                    <div className="font-medium">{resourceCounts?.active ?? 0}</div>
+                  </div>
+                  <div className="rounded border border-border p-2">
+                    <div className="text-muted-foreground">Failed Docs</div>
+                    <div className="font-medium">{latestFailedCount}</div>
+                  </div>
                 </div>
-                {recentRuns.length === 0 && recentErrors.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No sync runs recorded yet.</p>
-                ) : (
-                  <div className="space-y-1.5 text-xs">
-                    {recentRuns.slice(0, 5).map((run) => (
-                      <div
-                        key={run.id}
-                        className="flex items-center justify-between rounded bg-muted/40 px-2.5 py-1.5"
-                      >
-                        <span className="font-mono">
-                          {run.syncMode} · {run.itemsIngested} ingested / {run.itemsFailed} failed
-                        </span>
-                        <Badge variant={statusBadgeVariant(run.status)}>{run.status}</Badge>
+
+                {selectedConnection.connectorType === "google_drive" &&
+                  selectedConnection.status !== "disconnected" && (
+                    <div className="space-y-3 rounded-lg border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-medium">
+                          <FolderOpen className="h-3.5 w-3.5 text-primary" />
+                          Authorized Google Drive Folders
+                        </div>
+                        {canManage && selectedConnection.hasActiveCredential && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs"
+                            disabled={loadingFolders}
+                            onClick={() => {
+                              void handleBrowseFolders();
+                            }}
+                          >
+                            {loadingFolders ? "Loading..." : "Browse Drive Folders"}
+                          </Button>
+                        )}
                       </div>
-                    ))}
-                    {recentErrors.map((ev) => (
-                      <div
-                        key={ev.id}
-                        className="rounded border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-destructive"
-                      >
-                        {ev.eventType}: {ev.errorCode ?? ev.status} — {ev.errorMessage ?? "Error"}
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {readSelectedFolders(selectedConnection.config).length === 0 ? (
+                          <span className="text-xs text-muted-foreground">
+                            No folders selected yet. Select at least one folder before syncing.
+                          </span>
+                        ) : (
+                          readSelectedFolders(selectedConnection.config).map((f) => (
+                            <Badge key={f.id} variant="secondary" className="text-xs">
+                              {f.name ? `${f.name} (${f.id})` : f.id}
+                            </Badge>
+                          ))
+                        )}
                       </div>
-                    ))}
+
+                      {canManage && selectedConnection.hasActiveCredential && (
+                        <div className="space-y-2 border-t border-border/60 pt-2">
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              aria-label="Search Drive folders"
+                              value={folderQuery}
+                              onChange={(e) => {
+                                setFolderQuery(e.target.value);
+                              }}
+                              placeholder="Filter folders by name..."
+                              className="flex-1 rounded border border-border bg-background px-2.5 py-1 text-xs"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              disabled={loadingFolders}
+                              onClick={() => {
+                                void handleBrowseFolders();
+                              }}
+                            >
+                              Search
+                            </Button>
+                          </div>
+
+                          {folders.length > 0 && (
+                            <div className="max-h-40 space-y-1 overflow-y-auto rounded border border-border bg-background p-2">
+                              {folders.map((folder) => (
+                                <label
+                                  key={folder.id}
+                                  className="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted/50"
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedFolderIds.includes(folder.id)}
+                                      onChange={() => {
+                                        handleToggleFolderSelection(folder.id);
+                                      }}
+                                    />
+                                    <span>{folder.name}</span>
+                                  </span>
+                                  <span className="font-mono text-[10px] text-muted-foreground">
+                                    {folder.id}
+                                  </span>
+                                </label>
+                              ))}
+                              {foldersNextToken && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  className="h-6 w-full text-xs"
+                                  disabled={loadingFolders}
+                                  onClick={() => {
+                                    void handleBrowseFolders(foldersNextToken);
+                                  }}
+                                >
+                                  Load More Folders
+                                </Button>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              aria-label="Add Drive folder ID"
+                              value={manualFolderId}
+                              onChange={(e) => {
+                                setManualFolderId(e.target.value);
+                              }}
+                              placeholder="Or paste Drive Folder ID..."
+                              className="flex-1 rounded border border-border bg-background px-2.5 py-1 text-xs"
+                            />
+                            <label className="flex items-center gap-1.5 text-xs">
+                              <input
+                                type="checkbox"
+                                checked={includeSubfolders}
+                                onChange={(e) => {
+                                  setIncludeSubfolders(e.target.checked);
+                                }}
+                              />
+                              Include subfolders
+                            </label>
+                            <Button
+                              type="button"
+                              className="h-7 px-3 text-xs"
+                              disabled={savingFolders}
+                              onClick={() => {
+                                void handleSaveSelectedFolders();
+                              }}
+                            >
+                              {savingFolders ? "Saving..." : "Save Selected Folders"}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    Recent Sync Activity &amp; Errors
+                  </div>
+                  {recentRuns.length === 0 && recentErrors.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No sync runs recorded yet.</p>
+                  ) : (
+                    <div className="space-y-1.5 text-xs">
+                      {recentRuns.slice(0, 5).map((run) => (
+                        <div
+                          key={run.id}
+                          className="flex items-center justify-between rounded bg-muted/40 px-2.5 py-1.5"
+                        >
+                          <span className="font-mono">
+                            {run.syncMode} · {run.itemsIngested} ingested / {run.itemsFailed} failed
+                          </span>
+                          <Badge variant={statusBadgeVariant(run.status)}>{run.status}</Badge>
+                        </div>
+                      ))}
+                      {recentErrors.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="rounded border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-destructive"
+                        >
+                          {ev.eventType}: {ev.errorCode ?? ev.status} — {ev.errorMessage ?? "Error"}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {syncedResources.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      Synchronized Drive Resources
+                    </div>
+                    <div className="max-h-36 space-y-1 overflow-y-auto text-xs">
+                      {syncedResources.slice(0, 10).map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between rounded border border-border/70 px-2.5 py-1"
+                        >
+                          <span className="truncate font-medium">
+                            {item.title ?? item.externalResourceId}
+                          </span>
+                          <Badge variant={statusBadgeVariant(item.syncState)}>
+                            {item.syncState}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

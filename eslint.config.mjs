@@ -16,6 +16,8 @@ export default tseslint.config(
       "docs/**",
       "**/drizzle/**",
       "services/**",
+      "test-results/**",
+      "playwright-report/**",
     ],
   },
   js.configs.recommended,
@@ -56,7 +58,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["*.config.{ts,mjs,js}", "apps/*/*.config.{ts,mjs,js}"],
+    files: ["e2e/**/*.ts", "*.config.{ts,mjs,js}", "apps/*/*.config.{ts,mjs,js}"],
     languageOptions: {
       parser: tseslint.parser,
       globals: globals.node,
