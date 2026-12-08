@@ -79,6 +79,7 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
     );
 
     const uploaded = await service.uploadDocument({
+      organizationId: `pg-test-org-${crypto.randomUUID().slice(0, 8)}`,
       originalFilename: "pg-refund-policy.txt",
       declaredMimeType: "text/plain",
       buffer: uniquePayload,
@@ -318,6 +319,7 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
       opts?: { previousDocumentId?: string; logicalTitle?: string },
     ) => {
       const uploaded = await docService.uploadDocument({
+        organizationId: `pg-change-org-${nonce}`,
         originalFilename: filename,
         declaredMimeType: "text/plain",
         buffer: Buffer.from(`# ${heading} (${nonce})\n\n${text}\n`, "utf-8"),
@@ -427,6 +429,7 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
     const extractionRepo = new DrizzleExtractionRepository(dbClient.db);
 
     const doc = await docRepo.createAndQueueParse({
+      organizationId: `pg-cov-org-${crypto.randomUUID().slice(0, 8)}`,
       filename: "coverage-pg-test.pdf",
       mimeType: "application/pdf",
       sizeBytes: 256,
@@ -857,6 +860,7 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
       opts?: { previousDocumentId?: string; logicalTitle?: string },
     ) => {
       const uploaded = await docService.uploadDocument({
+        organizationId: "default",
         originalFilename: filename,
         declaredMimeType: "text/plain",
         buffer: Buffer.from(`# ${heading} (${nonce})\n\n${text}\n`, "utf-8"),
@@ -941,9 +945,21 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
     expect(v1Claims[0]?.supersededByClaimId).toBeTruthy();
 
     // 2. HTTP /api/knowledge/* endpoints
+    let activeHttpOrg = "default";
     const app = createApp({
       env: { CORS_ORIGIN: "http://localhost:5173" },
       checkDatabase: () => checkDatabaseHealth(dbClient.pool),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-pg-int",
+          userEmail: "pg-sprint2-reviewer@tessivra.local",
+          userName: "PG Reviewer",
+          organizationId: activeHttpOrg,
+          organizationName: "PG Org",
+          organizationSlug: "pg-org",
+          role: "owner",
+          reviewerIdentity: "PG Reviewer <pg-sprint2-reviewer@tessivra.local>",
+        }),
       documentService: docService,
       extractionService,
       changeService,
@@ -982,12 +998,17 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
     };
     expect(hybridHistBody.items.some((item) => item.claim.documentId === v1Id)).toBe(true);
 
-    // Organization filter excludes non-matching orgs cleanly
-    const otherOrgSearch = await request(app).get(
+    // Spoofed cross-org query parameter must be rejected (403); authenticated other-org returns 0 hits
+    const spoofedOrgSearch = await request(app).get(
       "/api/knowledge/search?q=refund&organizationId=other-org&mode=fts",
     );
+    expect(spoofedOrgSearch.status).toBe(403);
+
+    activeHttpOrg = "other-org";
+    const otherOrgSearch = await request(app).get("/api/knowledge/search?q=refund&mode=fts");
     expect(otherOrgSearch.status).toBe(200);
     expect((otherOrgSearch.body as { total: number }).total).toBe(0);
+    activeHttpOrg = "default";
 
     // Vector-only mode exercises pgvector halfvec HNSW similarity query
     const vecSearch = await request(app).get(
@@ -1052,11 +1073,18 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
     expect(sopFindingV1V2.previousRuleSummary).toContain("7 calendar days");
     expect(sopFindingV1V2.revisedRuleSummary).toContain("14 calendar days");
 
-    const otherOrgFindings = await request(app).get(
+    const spoofedOrgFindings = await request(app).get(
       `/api/impact-findings?analysisId=${analysis.id}&organizationId=other-tenant`,
+    );
+    expect(spoofedOrgFindings.status).toBe(403);
+
+    activeHttpOrg = "other-tenant";
+    const otherOrgFindings = await request(app).get(
+      `/api/impact-findings?analysisId=${analysis.id}`,
     );
     expect(otherOrgFindings.status).toBe(200);
     expect((otherOrgFindings.body as { total: number }).total).toBe(0);
+    activeHttpOrg = "default";
 
     // Approve with idempotencyKey + expectedVersion in PG transaction
     const pgIdemKey = `pg-idem-${nonce}`;

@@ -5,6 +5,7 @@ export const ANALYZE_JOB_RETRY_LIMIT = 2;
 
 export interface ChangeAnalysisJobPayload {
   analysisId: string;
+  organizationId?: string;
   previousDocumentId: string;
   newDocumentId: string;
   analysisGeneration: number;

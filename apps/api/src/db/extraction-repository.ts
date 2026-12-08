@@ -138,21 +138,27 @@ export interface ExtractionRepository {
     sectionCounts?: ExtractionSectionCoverageCounts;
   }): Promise<void>;
   listClaims(filter?: {
+    organizationId?: string;
     documentId?: string;
     reviewStatus?: ClaimReviewStatus;
     validationStatus?: ClaimValidationStatus;
     category?: ClaimCategory;
     includeHistorical?: boolean;
   }): Promise<ClaimDetailRecord[]>;
-  getClaimById(claimId: string): Promise<ClaimDetailRecord | null>;
+  getClaimById(claimId: string, organizationId?: string): Promise<ClaimDetailRecord | null>;
   decideClaimReview(input: {
     claimId: string;
+    organizationId?: string;
     newStatus: "approved" | "rejected";
     reviewerIdentity: string;
     decisionNote?: string;
   }): Promise<ClaimDetailRecord | null>;
-  getStatusAndUsage(filter?: { documentId?: string }): Promise<ExtractionUsageSummary>;
+  getStatusAndUsage(filter?: {
+    organizationId?: string;
+    documentId?: string;
+  }): Promise<ExtractionUsageSummary>;
   listRejectedCandidates?(filter?: {
+    organizationId?: string;
     documentId?: string;
     runId?: string;
   }): Promise<RejectedClaimCandidateRow[]>;
@@ -867,6 +873,7 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
   }
 
   async listClaims(filter?: {
+    organizationId?: string;
     documentId?: string;
     reviewStatus?: ClaimReviewStatus;
     validationStatus?: ClaimValidationStatus;
@@ -874,6 +881,9 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
     includeHistorical?: boolean;
   }): Promise<ClaimDetailRecord[]> {
     const conditions = [];
+    if (filter?.organizationId) {
+      conditions.push(eq(claims.organizationId, filter.organizationId));
+    }
     if (filter?.documentId) {
       conditions.push(eq(claims.documentId, filter.documentId));
     }
@@ -902,8 +912,16 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
     return this.hydrateClaimDetails(claimRows);
   }
 
-  async getClaimById(claimId: string): Promise<ClaimDetailRecord | null> {
-    const rows = await this.db.select().from(claims).where(eq(claims.id, claimId)).limit(1);
+  async getClaimById(claimId: string, organizationId?: string): Promise<ClaimDetailRecord | null> {
+    const conditions = [eq(claims.id, claimId)];
+    if (organizationId) {
+      conditions.push(eq(claims.organizationId, organizationId));
+    }
+    const rows = await this.db
+      .select()
+      .from(claims)
+      .where(and(...conditions))
+      .limit(1);
     const claim = rows[0];
     if (!claim) {
       return null;
@@ -914,6 +932,7 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
 
   async decideClaimReview(input: {
     claimId: string;
+    organizationId?: string;
     newStatus: "approved" | "rejected";
     reviewerIdentity: string;
     decisionNote?: string;
@@ -922,7 +941,11 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
       const existingRows = await tx
         .select()
         .from(claims)
-        .where(eq(claims.id, input.claimId))
+        .where(
+          input.organizationId
+            ? and(eq(claims.id, input.claimId), eq(claims.organizationId, input.organizationId))
+            : eq(claims.id, input.claimId),
+        )
         .for("update")
         .limit(1);
 
@@ -962,22 +985,57 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
     return hydrated[0] ?? null;
   }
 
-  async getStatusAndUsage(filter?: { documentId?: string }): Promise<ExtractionUsageSummary> {
+  async getStatusAndUsage(filter?: {
+    organizationId?: string;
+    documentId?: string;
+  }): Promise<ExtractionUsageSummary> {
+    const scopedDocIds = filter?.organizationId
+      ? (
+          await this.db
+            .select({ id: documents.id })
+            .from(documents)
+            .where(eq(documents.organizationId, filter.organizationId))
+        ).map((d) => d.id)
+      : null;
+
+    if (scopedDocIds !== null && scopedDocIds.length === 0) {
+      return { runs: [], usageRecords: [], sectionOutcomes: [] };
+    }
+    if (scopedDocIds !== null && filter?.documentId && !scopedDocIds.includes(filter.documentId)) {
+      return { runs: [], usageRecords: [], sectionOutcomes: [] };
+    }
+
+    const runConditions = [];
+    if (filter?.documentId) {
+      runConditions.push(eq(extractionRuns.documentId, filter.documentId));
+    } else if (scopedDocIds !== null) {
+      runConditions.push(inArray(extractionRuns.documentId, scopedDocIds));
+    }
+
     const runsQuery = this.db.select().from(extractionRuns);
-    const runs = filter?.documentId
-      ? await runsQuery
-          .where(eq(extractionRuns.documentId, filter.documentId))
-          .orderBy(desc(extractionRuns.createdAt))
-          .limit(50)
-      : await runsQuery.orderBy(desc(extractionRuns.createdAt)).limit(50);
+    const runs =
+      runConditions.length > 0
+        ? await runsQuery
+            .where(and(...runConditions))
+            .orderBy(desc(extractionRuns.createdAt))
+            .limit(50)
+        : await runsQuery.orderBy(desc(extractionRuns.createdAt)).limit(50);
+
+    const usageConditions = [];
+    if (filter?.documentId) {
+      usageConditions.push(eq(aiUsageRecords.documentId, filter.documentId));
+    } else if (scopedDocIds !== null) {
+      usageConditions.push(inArray(aiUsageRecords.documentId, scopedDocIds));
+    }
 
     const usageQuery = this.db.select().from(aiUsageRecords);
-    const usageRecords = filter?.documentId
-      ? await usageQuery
-          .where(eq(aiUsageRecords.documentId, filter.documentId))
-          .orderBy(desc(aiUsageRecords.createdAt))
-          .limit(100)
-      : await usageQuery.orderBy(desc(aiUsageRecords.createdAt)).limit(100);
+    const usageRecords =
+      usageConditions.length > 0
+        ? await usageQuery
+            .where(and(...usageConditions))
+            .orderBy(desc(aiUsageRecords.createdAt))
+            .limit(100)
+        : await usageQuery.orderBy(desc(aiUsageRecords.createdAt)).limit(100);
 
     const runIds = runs.map((r) => r.id);
     const sectionOutcomes =
@@ -996,10 +1054,22 @@ export class DrizzleExtractionRepository implements ExtractionRepository {
   }
 
   async listRejectedCandidates(filter?: {
+    organizationId?: string;
     documentId?: string;
     runId?: string;
   }): Promise<RejectedClaimCandidateRow[]> {
     const conditions = [];
+    if (filter?.organizationId) {
+      const orgDocRows = await this.db
+        .select({ id: documents.id })
+        .from(documents)
+        .where(eq(documents.organizationId, filter.organizationId));
+      const orgDocIds = orgDocRows.map((d) => d.id);
+      if (orgDocIds.length === 0) {
+        return [];
+      }
+      conditions.push(inArray(rejectedClaimCandidates.documentId, orgDocIds));
+    }
     if (filter?.documentId) {
       conditions.push(eq(rejectedClaimCandidates.documentId, filter.documentId));
     }

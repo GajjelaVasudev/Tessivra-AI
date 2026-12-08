@@ -850,6 +850,7 @@ describe("Gemini extraction configuration, pricing, evidence gate, modes, and AP
       getDocumentById: vi.fn().mockResolvedValue({ id: seeded.document.id }),
     } as unknown as DocumentService;
 
+    let currentReviewer = "Alice <alice@tessivra.local>";
     const app = createApp({
       env: { CORS_ORIGIN: "http://localhost:5173" },
       checkDatabase: () =>
@@ -857,6 +858,17 @@ describe("Gemini extraction configuration, pricing, evidence gate, modes, and AP
           connected: true,
           latencyMs: 1,
           pgvector: { installed: true, version: "0.8.7" },
+        }),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-extract-test",
+          userEmail: "alice@tessivra.local",
+          userName: "Alice",
+          organizationId: "default",
+          organizationName: "Test Org",
+          organizationSlug: "test-org",
+          role: "reviewer",
+          reviewerIdentity: currentReviewer,
         }),
       documentService: fakeDocService,
       extractionService,
@@ -888,21 +900,23 @@ describe("Gemini extraction configuration, pricing, evidence gate, modes, and AP
       (evRes.body as { evidence: Array<{ verbatimQuote: string }> }).evidence[0]?.verbatimQuote,
     ).toContain("within 7 calendar days");
 
+    // Caller-supplied reviewer strings must NEVER override authenticated reviewerIdentity
     const approveRes = await request(app)
       .post(`/api/claims/${firstClaim.id}/approve`)
-      .send({ reviewer: "alice@tessivra.local", note: "Verified against source PDF" });
+      .send({ reviewer: "spoofed@evil.com", note: "Verified against source PDF" });
     expect(approveRes.status).toBe(200);
     expect(approveRes.body).toMatchObject({
       claim: {
         id: firstClaim.id,
         reviewStatus: "approved",
-        reviewedBy: "alice@tessivra.local",
+        reviewedBy: "Alice <alice@tessivra.local>",
       },
     });
 
+    currentReviewer = "Bob <bob@tessivra.local>";
     const rejectRes = await request(app)
       .post(`/api/claims/${firstClaim.id}/reject`)
-      .send({ reviewer: "bob@tessivra.local", note: "Superseded draft" });
+      .send({ note: "Superseded draft" });
     expect(rejectRes.status).toBe(200);
     expect(
       (rejectRes.body as { claim: { decisions: Array<unknown>; reviewStatus: string } }).claim

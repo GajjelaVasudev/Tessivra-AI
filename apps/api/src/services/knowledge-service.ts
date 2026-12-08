@@ -208,12 +208,15 @@ export class KnowledgeService {
     };
   }
 
-  async getEntityById(entityId: string): Promise<{
+  async getEntityById(
+    entityId: string,
+    organizationId?: string,
+  ): Promise<{
     entity: KnowledgeEntityDto;
     relationships: KnowledgeRelationshipDto[];
   }> {
     const detail: KnowledgeEntityDetail | null = await this.repository.getEntityById(entityId);
-    if (!detail) {
+    if (!detail || (organizationId && detail.entity.organizationId !== organizationId)) {
       throw new AppError(404, "ENTITY_NOT_FOUND", "Organizational entity not found");
     }
     return {
@@ -246,14 +249,22 @@ export class KnowledgeService {
   async reviewRelationship(input: {
     relationshipId: string;
     decision: "confirmed" | "rejected";
-    reviewerIdentity?: string;
+    reviewerIdentity: string;
+    organizationId?: string;
   }): Promise<KnowledgeRelationshipDto> {
+    const reviewerIdentity = input.reviewerIdentity.trim();
+    if (!reviewerIdentity) {
+      throw new AppError(400, "REVIEWER_IDENTITY_REQUIRED", "Authenticated reviewer identity is required");
+    }
     const updated = await this.repository.decideRelationshipReview({
       relationshipId: input.relationshipId,
       newStatus: input.decision,
-      reviewerIdentity: input.reviewerIdentity?.trim() || "local-reviewer",
+      reviewerIdentity,
     });
-    if (!updated) {
+    if (
+      !updated ||
+      (input.organizationId && updated.relationship.organizationId !== input.organizationId)
+    ) {
       throw new AppError(404, "RELATIONSHIP_NOT_FOUND", "Knowledge relationship not found");
     }
     return toRelationshipDto(updated);

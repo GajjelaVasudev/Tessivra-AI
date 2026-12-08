@@ -258,6 +258,7 @@ export class ChangeAnalysisService {
   }
 
   async triggerComparison(input: {
+    organizationId?: string;
     previousDocumentId: string;
     newDocumentId: string;
     force?: boolean;
@@ -269,6 +270,9 @@ export class ChangeAnalysisService {
       modelName: this.modelName,
       force: input.force ?? false,
     });
+    if (input.organizationId && req.analysis.organizationId !== input.organizationId) {
+      throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found");
+    }
 
     if (req.alreadyUpToDate) {
       const existing = await this.repository.getAnalysisById(req.analysis.id);
@@ -280,6 +284,7 @@ export class ChangeAnalysisService {
     try {
       const bossJobId = await this.changeQueue.enqueue({
         analysisId: req.analysis.id,
+        organizationId: req.analysis.organizationId,
         previousDocumentId: input.previousDocumentId,
         newDocumentId: input.newDocumentId,
         analysisGeneration: req.analysis.analysisGeneration,
@@ -359,14 +364,16 @@ export class ChangeAnalysisService {
   async reviewFinding(input: {
     findingId: string;
     decision: "approved" | "rejected";
-    reviewerIdentity?: string;
+    reviewerIdentity: string;
     decisionNote?: string;
     idempotencyKey?: string;
     expectedVersion?: number;
     organizationId?: string;
   }): Promise<ImpactFindingDto> {
-    // Provisional caller-supplied reviewerIdentity & organizationId; session-enforced RBAC/RLS pending Better Auth.
-    const reviewerIdentity = input.reviewerIdentity?.trim() || "local-reviewer";
+    const reviewerIdentity = input.reviewerIdentity.trim();
+    if (!reviewerIdentity) {
+      throw new AppError(400, "REVIEWER_IDENTITY_REQUIRED", "Authenticated reviewer identity is required");
+    }
     const trimmedNote = input.decisionNote?.trim();
     const updated = await this.repository.decideFindingReview({
       findingId: input.findingId,

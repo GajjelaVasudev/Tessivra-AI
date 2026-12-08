@@ -71,6 +71,13 @@
       "when": 1796666806829,
       "tag": "0009_rapid_loa",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796670080262,
+      "tag": "0010_m0_auth_rls_tenancy",
+      "breakpoints": true
     }
   ]
 }

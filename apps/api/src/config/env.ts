@@ -22,6 +22,28 @@ const EnvSchema = z
         (val) => val.startsWith("postgres://") || val.startsWith("postgresql://"),
         "DATABASE_URL must use postgres:// or postgresql:// scheme",
       ),
+    DATABASE_APP_URL: z
+      .string()
+      .trim()
+      .optional()
+      .default("")
+      .refine(
+        (val) => !val || val.startsWith("postgres://") || val.startsWith("postgresql://"),
+        "DATABASE_APP_URL must use postgres:// or postgresql:// scheme",
+      ),
+    BETTER_AUTH_SECRET: z
+      .string()
+      .trim()
+      .min(32, "BETTER_AUTH_SECRET must be at least 32 characters")
+      .default("tessivra_local_dev_better_auth_secret_change_me_32c"),
+    BETTER_AUTH_URL: z.url("BETTER_AUTH_URL must be a valid URL").default("http://localhost:4000"),
+    INTEGRATION_ENCRYPTION_KEY: z
+      .string()
+      .trim()
+      .optional()
+      .default("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+    INTEGRATION_ACTIVE_KEY_ID: z.string().trim().min(1).max(32).default("v1"),
+    INTEGRATION_ENCRYPTION_KEYS_JSON: z.string().trim().optional().default(""),
     UPLOAD_STORAGE_DIR: z
       .string()
       .trim()
@@ -67,6 +89,27 @@ const EnvSchema = z
         code: "custom",
         path: ["GEMINI_API_KEY"],
         message: "GEMINI_API_KEY must be set when GEMINI_MODE=live",
+      });
+    }
+    if (
+      data.NODE_ENV === "production" &&
+      data.BETTER_AUTH_SECRET === "tessivra_local_dev_better_auth_secret_change_me_32c"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["BETTER_AUTH_SECRET"],
+        message: "BETTER_AUTH_SECRET must be explicitly configured in production",
+      });
+    }
+    if (
+      data.NODE_ENV === "production" &&
+      data.INTEGRATION_ENCRYPTION_KEY ===
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["INTEGRATION_ENCRYPTION_KEY"],
+        message: "INTEGRATION_ENCRYPTION_KEY must be explicitly configured in production",
       });
     }
   });

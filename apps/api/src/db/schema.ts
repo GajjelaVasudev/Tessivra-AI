@@ -19,6 +19,8 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+export * from "./auth-schema.js";
+
 const tsvector = customType<{ data: string }>({
   dataType() {
     return "tsvector";
@@ -277,32 +279,32 @@ export type EvidenceAnchor =
     };
 
 /**
- * Logical document identity grouping immutable uploaded document versions cleanly.
+ * Logical document identity grouping immutable document versions cleanly within one organization.
  */
 export const logicalDocuments = pgTable(
   "logical_documents",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: text("organization_id").notNull(),
     title: text("title").notNull(),
     currentDocumentId: uuid("current_document_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    index("logical_documents_org_updated_idx").on(table.organizationId, table.updatedAt.desc()),
     check("logical_documents_title_len_chk", sql`char_length(${table.title}) BETWEEN 1 AND 255`),
   ],
 );
 
 /**
- * Core `documents` metadata table.
- * Note: Organization tenancy (`org_id` + PostgreSQL RLS) will be introduced together with authentication
- * in a later milestone — no unauthenticated tenant claims are made here.
+ * Core `documents` metadata table scoped per organization with PostgreSQL RLS isolation.
  */
 export const documents = pgTable(
   "documents",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    organizationId: text("organization_id").notNull().default("default"),
+    organizationId: text("organization_id").notNull(),
     logicalDocumentId: uuid("logical_document_id").references(() => logicalDocuments.id, {
       onDelete: "set null",
     }),
@@ -331,7 +333,7 @@ export const documents = pgTable(
   },
   (table) => [
     uniqueIndex("documents_storage_key_uq").on(table.storageKey),
-    uniqueIndex("documents_content_hash_uq").on(table.contentHash),
+    uniqueIndex("documents_org_content_hash_uq").on(table.organizationId, table.contentHash),
     uniqueIndex("documents_logical_version_uq")
       .on(table.logicalDocumentId, table.versionNumber)
       .where(sql`${table.logicalDocumentId} IS NOT NULL`),
@@ -573,7 +575,7 @@ export const claims = pgTable(
     documentId: uuid("document_id")
       .notNull()
       .references(() => documents.id, { onDelete: "cascade" }),
-    organizationId: text("organization_id").notNull().default("default"),
+    organizationId: text("organization_id").notNull(),
     parseAttemptId: uuid("parse_attempt_id").notNull(),
     extractionRunId: uuid("extraction_run_id").notNull(),
     category: text("category").notNull(),
@@ -811,7 +813,7 @@ export const changeAnalyses = pgTable(
   "change_analyses",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    organizationId: text("organization_id").notNull().default("default"),
+    organizationId: text("organization_id").notNull(),
     logicalDocumentId: uuid("logical_document_id").references(() => logicalDocuments.id, {
       onDelete: "set null",
     }),
@@ -952,7 +954,7 @@ export const impactFindings = pgTable(
   "impact_findings",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    organizationId: text("organization_id").notNull().default("default"),
+    organizationId: text("organization_id").notNull(),
     analysisId: uuid("analysis_id")
       .notNull()
       .references(() => changeAnalyses.id, { onDelete: "cascade" }),
@@ -1050,7 +1052,7 @@ export const impactReviewDecisions = pgTable(
   "impact_review_decisions",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    organizationId: text("organization_id").notNull().default("default"),
+    organizationId: text("organization_id").notNull(),
     analysisId: uuid("analysis_id")
       .notNull()
       .references(() => changeAnalyses.id, { onDelete: "cascade" }),
@@ -1239,7 +1241,7 @@ export const knowledgeEntities = pgTable(
   "knowledge_entities",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    organizationId: text("organization_id").notNull().default("default"),
+    organizationId: text("organization_id").notNull(),
     entityType: text("entity_type").notNull(),
     canonicalName: text("canonical_name").notNull(),
     normalizedName: text("normalized_name").notNull(),
@@ -1274,7 +1276,7 @@ export const knowledgeEntityAliases = pgTable(
   "knowledge_entity_aliases",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    organizationId: text("organization_id").notNull().default("default"),
+    organizationId: text("organization_id").notNull(),
     entityId: uuid("entity_id")
       .notNull()
       .references(() => knowledgeEntities.id, { onDelete: "cascade" }),
@@ -1305,7 +1307,7 @@ export const knowledgeRelationships = pgTable(
   "knowledge_relationships",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    organizationId: text("organization_id").notNull().default("default"),
+    organizationId: text("organization_id").notNull(),
     relationType: text("relation_type").notNull(),
     sourceEntityId: uuid("source_entity_id").references(() => knowledgeEntities.id, {
       onDelete: "cascade",

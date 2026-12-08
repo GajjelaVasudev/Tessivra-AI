@@ -5,6 +5,7 @@ export const PARSE_JOB_RETRY_LIMIT = 2;
 
 export interface ParseJobPayload {
   documentId: string;
+  organizationId?: string;
   attemptId: string;
   jobGeneration: number;
 }

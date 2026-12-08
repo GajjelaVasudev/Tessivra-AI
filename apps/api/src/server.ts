@@ -1,12 +1,20 @@
+import { eq } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { GeminiKnowledgeExtractor } from "./ai/gemini-extractor.js";
 import { createApp } from "./app.js";
+import { createTessivraAuth } from "./auth/auth.js";
 import { loadEnv } from "./config/env.js";
 import { DrizzleChangeAnalysisRepository } from "./db/change-repository.js";
 import { checkDatabaseHealth, createDatabaseClient } from "./db/client.js";
 import { DrizzleDocumentRepository } from "./db/document-repository.js";
 import { DrizzleExtractionRepository } from "./db/extraction-repository.js";
 import { DrizzleKnowledgeRepository } from "./db/knowledge-repository.js";
+import { documents } from "./db/schema.js";
+import {
+  createTenantAwareDatabaseProxy,
+  runWithTenantScope,
+  runWithTenantTransaction,
+} from "./db/tenant-context.js";
 import { PolicyChangeDetector } from "./impact/change-detector.js";
 import { PgBossChangeAnalysisQueue } from "./jobs/change-queue.js";
 import { PolicyChangeAnalysisWorker } from "./jobs/change-worker.js";
@@ -15,6 +23,10 @@ import { DocumentExtractionWorker } from "./jobs/extract-worker.js";
 import { PgBossParseQueue } from "./jobs/parse-queue.js";
 import { DocumentParseWorker } from "./jobs/parse-worker.js";
 import { KnowledgeEmbeddingService } from "./knowledge/embedding-service.js";
+import {
+  createBetterAuthResolver,
+  createDatabaseTenantRunner,
+} from "./middleware/auth.js";
 import { HttpDoclingClient } from "./parsing/docling-client.js";
 import { ChangeAnalysisService } from "./services/change-service.js";
 import { DocumentService } from "./services/document-service.js";
@@ -24,7 +36,41 @@ import { LocalFilesystemStorage } from "./storage/local-storage.js";
 
 async function bootstrap(): Promise<void> {
   const env = loadEnv();
-  const { pool, db } = createDatabaseClient(env.DATABASE_URL);
+  const { pool, db: systemDb } = createDatabaseClient(env.DATABASE_URL);
+  const { pool: appPool, db: rawAppDb } = createDatabaseClient(
+    env.DATABASE_APP_URL || env.DATABASE_URL,
+  );
+  const db = createTenantAwareDatabaseProxy(rawAppDb);
+
+  const auth = createTessivraAuth({
+    db: systemDb,
+    secret: env.BETTER_AUTH_SECRET,
+    baseURL: env.BETTER_AUTH_URL,
+    trustedOrigins: [env.CORS_ORIGIN],
+    isProduction: env.NODE_ENV === "production",
+  });
+  const authResolver = createBetterAuthResolver(auth, systemDb);
+  const tenantRunner = createDatabaseTenantRunner(rawAppDb);
+
+  const resolveWorkerOrgScope = async (
+    input: { documentId: string; organizationId?: string },
+    fn: () => Promise<void>,
+  ): Promise<void> => {
+    let orgId = input.organizationId?.trim();
+    if (!orgId) {
+      const rows = await systemDb
+        .select({ organizationId: documents.organizationId })
+        .from(documents)
+        .where(eq(documents.id, input.documentId))
+        .limit(1);
+      orgId = rows[0]?.organizationId;
+    }
+    if (!orgId) {
+      return;
+    }
+    await runWithTenantScope(rawAppDb, orgId, fn);
+  };
+
   const repository = new DrizzleDocumentRepository(db);
   const extractionRepository = new DrizzleExtractionRepository(db);
   const changeRepository = new DrizzleChangeAnalysisRepository(db);
@@ -81,8 +127,19 @@ async function bootstrap(): Promise<void> {
   const extractWorker = new DocumentExtractionWorker({
     repository: extractionRepository,
     extractor: geminiExtractor,
-    onExtractionPublished: ({ documentId, runId }) =>
-      knowledgeService.syncDocumentKnowledge({ documentId, extractionRunId: runId }),
+    runInOrgScope: resolveWorkerOrgScope,
+    onExtractionPublished: async ({ documentId, runId }) => {
+      const docRows = await systemDb
+        .select({ organizationId: documents.organizationId })
+        .from(documents)
+        .where(eq(documents.id, documentId))
+        .limit(1);
+      const orgId = docRows[0]?.organizationId;
+      if (!orgId) return;
+      return runWithTenantTransaction(rawAppDb, orgId, () =>
+        knowledgeService.syncDocumentKnowledge({ documentId, extractionRunId: runId }),
+      );
+    },
   });
   await extractWorker.registerWithBoss(boss);
 
@@ -105,7 +162,11 @@ async function bootstrap(): Promise<void> {
   const changeWorker = new PolicyChangeAnalysisWorker({
     repository: changeRepository,
     changeDetector,
-    onAnalysisPublished: (event) => knowledgeRepository.materializeAnalysisKnowledge(event),
+    runInOrgScope: resolveWorkerOrgScope,
+    onAnalysisPublished: (event) =>
+      runWithTenantTransaction(rawAppDb, event.organizationId, () =>
+        knowledgeRepository.materializeAnalysisKnowledge(event),
+      ),
   });
   await changeWorker.registerWithBoss(boss);
 
@@ -119,7 +180,19 @@ async function bootstrap(): Promise<void> {
     repository,
     storage,
     doclingClient,
-    onParsePublished: (documentId) => extractionService.triggerAfterParse(documentId),
+    runInOrgScope: resolveWorkerOrgScope,
+    onParsePublished: async (documentId) => {
+      const docRows = await systemDb
+        .select({ organizationId: documents.organizationId })
+        .from(documents)
+        .where(eq(documents.id, documentId))
+        .limit(1);
+      const orgId = docRows[0]?.organizationId;
+      if (!orgId) return;
+      await runWithTenantTransaction(rawAppDb, orgId, () =>
+        extractionService.triggerAfterParse(documentId),
+      );
+    },
   });
   await parseWorker.registerWithBoss(boss);
 
@@ -133,6 +206,10 @@ async function bootstrap(): Promise<void> {
   const app = createApp({
     env,
     checkDatabase: () => checkDatabaseHealth(pool),
+    auth,
+    systemDb,
+    authResolver,
+    tenantRunner,
     documentService,
     extractionService,
     changeService,
@@ -170,8 +247,7 @@ async function bootstrap(): Promise<void> {
           console.error(`[tessivra-api] pg-boss stop error: ${msg}`);
         })
         .finally(() => {
-          pool
-            .end()
+          Promise.all([pool.end(), appPool.end()])
             .then(() => {
               clearTimeout(forceTimer);
               console.info("[tessivra-api] Database pool closed. Exiting cleanly.");

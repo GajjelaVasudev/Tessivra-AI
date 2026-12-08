@@ -2,6 +2,11 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import multer, { MulterError } from "multer";
 import { z } from "zod";
 import { DOCUMENT_STATUSES } from "../db/schema.js";
+import {
+  requirePermission,
+  runAuthenticatedRoute,
+  type TenantTransactionRunner,
+} from "../middleware/auth.js";
 import { AppError } from "../middleware/error-handler.js";
 import type { DocumentService } from "../services/document-service.js";
 import type { ExtractionService } from "../services/extraction-service.js";
@@ -32,12 +37,14 @@ export interface DocumentsRouterOptions {
   documentService: DocumentService;
   extractionService?: ExtractionService;
   maxUploadBytes: number;
+  tenantRunner?: TenantTransactionRunner;
 }
 
 export function createDocumentsRouter({
   documentService,
   extractionService,
   maxUploadBytes,
+  tenantRunner,
 }: DocumentsRouterOptions): Router {
   const router = Router();
 
@@ -76,10 +83,11 @@ export function createDocumentsRouter({
     });
   };
 
-  router.post("/", handleMultipartUpload, async (req, res) => {
+  router.post("/", requirePermission("document", "write"), handleMultipartUpload, async (req, res) => {
     if (!req.file) {
       throw new AppError(400, "FILE_REQUIRED", "Missing multipart file field 'file'");
     }
+    const uploadedFile = req.file;
 
     const rawBody = (req.body ?? {}) as Record<string, unknown>;
     const versionFields = UploadVersionFieldsSchema.parse({
@@ -91,74 +99,99 @@ export function createDocumentsRouter({
         : {}),
     });
 
-    const document = await documentService.uploadDocument({
-      originalFilename: req.file.originalname,
-      declaredMimeType: req.file.mimetype,
-      buffer: req.file.buffer,
-      ...(versionFields.previousDocumentId
-        ? { previousDocumentId: versionFields.previousDocumentId }
-        : {}),
-      ...(versionFields.logicalTitle ? { logicalTitle: versionFields.logicalTitle } : {}),
-    });
+    const document = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      documentService.uploadDocument({
+        organizationId: auth.organizationId,
+        originalFilename: uploadedFile.originalname,
+        declaredMimeType: uploadedFile.mimetype,
+        buffer: uploadedFile.buffer,
+        ...(versionFields.previousDocumentId
+          ? { previousDocumentId: versionFields.previousDocumentId }
+          : {}),
+        ...(versionFields.logicalTitle ? { logicalTitle: versionFields.logicalTitle } : {}),
+      }),
+    );
 
     res.status(201).json({ document });
   });
 
-  router.get("/", async (req, res) => {
+  router.get("/", requirePermission("document", "read"), async (req, res) => {
     const query = ListDocumentsQuerySchema.parse(req.query);
-    const items = await documentService.listDocuments(
-      query.status ? { status: query.status } : undefined,
+    const items = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      documentService.listDocuments({
+        organizationId: auth.organizationId,
+        ...(query.status ? { status: query.status } : {}),
+      }),
     );
     res.status(200).json({ items });
   });
 
-  router.get("/logical", async (_req, res) => {
-    const items = await documentService.listLogicalDocuments();
+  router.get("/logical", requirePermission("document", "read"), async (req, res) => {
+    const items = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      documentService.listLogicalDocuments(auth.organizationId),
+    );
     res.status(200).json({ items });
   });
 
-  router.get("/:id", async (req, res) => {
+  router.get("/:id", requirePermission("document", "read"), async (req, res) => {
     const { id } = DocumentIdParamsSchema.parse(req.params);
-    const document = await documentService.getDocumentById(id);
+    const document = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      documentService.getDocumentById(id, auth.organizationId),
+    );
     res.status(200).json({ document });
   });
 
-  router.post("/:id/reparse", async (req, res) => {
+  router.post("/:id/reparse", requirePermission("document", "write"), async (req, res) => {
     const { id } = DocumentIdParamsSchema.parse(req.params);
-    const document = await documentService.reparseDocument(id);
+    const document = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      documentService.reparseDocument(id, auth.organizationId),
+    );
     res.status(202).json({ document });
   });
 
-  router.post("/:id/versions/link", async (req, res) => {
+  router.post("/:id/versions/link", requirePermission("document", "write"), async (req, res) => {
     const { id } = DocumentIdParamsSchema.parse(req.params);
     const body = LinkVersionBodySchema.parse(req.body ?? {});
-    const document = await documentService.linkDocumentVersion({
-      documentId: id,
-      previousDocumentId: body.previousDocumentId,
-      ...(body.logicalTitle ? { logicalTitle: body.logicalTitle } : {}),
-    });
+    const document = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      documentService.linkDocumentVersion({
+        organizationId: auth.organizationId,
+        documentId: id,
+        previousDocumentId: body.previousDocumentId,
+        ...(body.logicalTitle ? { logicalTitle: body.logicalTitle } : {}),
+      }),
+    );
     res.status(200).json({ document });
   });
 
   if (extractionService) {
-    router.post("/:id/extract", async (req, res) => {
+    router.post("/:id/extract", requirePermission("document", "write"), async (req, res) => {
       const { id } = DocumentIdParamsSchema.parse(req.params);
       const body = TriggerExtractionBodySchema.parse(req.body ?? {});
-      const result = await extractionService.triggerExtraction(id, { force: body.force });
+      const result = await runAuthenticatedRoute(req, tenantRunner, async (auth) => {
+        await documentService.getDocumentById(id, auth.organizationId);
+        return extractionService.triggerExtraction(id, { force: body.force });
+      });
       res.status(result.skipped ? 200 : 202).json(result);
     });
 
-    router.get("/:id/extraction", async (req, res) => {
+    router.get("/:id/extraction", requirePermission("document", "read"), async (req, res) => {
       const { id } = DocumentIdParamsSchema.parse(req.params);
-      await documentService.getDocumentById(id);
-      const summary = await extractionService.getStatusAndUsage({ documentId: id });
+      const summary = await runAuthenticatedRoute(req, tenantRunner, async (auth) => {
+        await documentService.getDocumentById(id, auth.organizationId);
+        return extractionService.getStatusAndUsage({
+          organizationId: auth.organizationId,
+          documentId: id,
+        });
+      });
       res.status(200).json(summary);
     });
   }
 
-  router.delete("/:id", async (req, res) => {
+  router.delete("/:id", requirePermission("document", "delete"), async (req, res) => {
     const { id } = DocumentIdParamsSchema.parse(req.params);
-    const result = await documentService.deleteDocument(id);
+    const result = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      documentService.deleteDocument(id, auth.organizationId),
+    );
     res.status(200).json({ deleted: true, id: result.deletedId });
   });
 

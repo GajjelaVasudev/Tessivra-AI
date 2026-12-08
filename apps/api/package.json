@@ -13,10 +13,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@better-auth/drizzle-adapter": "^1.7.30",
     "@google/genai": "^3.7.0",
+    "better-auth": "^1.7.30",
     "cors": "^2.8.5",
     "dotenv": "^17.2.1",
-    "drizzle-orm": "^0.44.5",
+    "drizzle-orm": "^0.45.4",
     "express": "^5.1.0",
     "file-type": "^22.3.0",
     "multer": "^2.5.0",

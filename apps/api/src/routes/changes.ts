@@ -7,6 +7,11 @@ import {
   IMPACT_RELATIONSHIP_TYPES,
   IMPACT_SEVERITY_LEVELS,
 } from "../db/schema.js";
+import {
+  requirePermission,
+  runAuthenticatedRoute,
+  type TenantTransactionRunner,
+} from "../middleware/auth.js";
 import type { ChangeAnalysisService } from "../services/change-service.js";
 
 const CompareVersionsBodySchema = z.object({
@@ -25,11 +30,9 @@ const FindingIdParamsSchema = z.object({
 
 const ListAnalysesQuerySchema = z.object({
   logicalDocumentId: z.uuid("logicalDocumentId must be a valid UUID").optional(),
-  organizationId: z.string().trim().min(1).max(120).optional(),
 });
 
 const BaseFindingsFilterSchema = z.object({
-  organizationId: z.string().trim().min(1).max(120).optional(),
   documentId: z.uuid("documentId must be a valid UUID").optional(),
   impactCategory: z.enum(IMPACT_CATEGORIES).optional(),
   classification: z.enum(IMPACT_CLASSIFICATIONS).optional(),
@@ -46,121 +49,134 @@ const ListAllFindingsQuerySchema = BaseFindingsFilterSchema.extend({
 
 const ReviewDecisionBodySchema = z.object({
   note: z.string().trim().max(500).optional(),
-  reviewer: z.string().trim().min(1).max(120).optional(),
   idempotencyKey: z.string().trim().min(1).max(120).optional(),
   expectedVersion: z.number().int().min(1).optional(),
-  organizationId: z.string().trim().min(1).max(120).optional(),
-});
-
-const FindingDecisionsQuerySchema = z.object({
-  organizationId: z.string().trim().min(1).max(120).optional(),
 });
 
 export interface ChangesRouterOptions {
   changeService: ChangeAnalysisService;
+  tenantRunner?: TenantTransactionRunner;
 }
 
-export function createChangesRouter({ changeService }: ChangesRouterOptions): Router {
+export function createChangesRouter({ changeService, tenantRunner }: ChangesRouterOptions): Router {
   const router = Router();
 
-  router.post("/compare", async (req, res) => {
+  router.post("/compare", requirePermission("change", "analyze"), async (req, res) => {
     const body = CompareVersionsBodySchema.parse(req.body ?? {});
-    const result = await changeService.triggerComparison({
-      previousDocumentId: body.previousDocumentId,
-      newDocumentId: body.newDocumentId,
-      force: body.force,
-    });
+    const result = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      changeService.triggerComparison({
+        organizationId: auth.organizationId,
+        previousDocumentId: body.previousDocumentId,
+        newDocumentId: body.newDocumentId,
+        force: body.force,
+      }),
+    );
     res.status(result.skipped ? 200 : 202).json(result);
   });
 
-  router.get("/", async (req, res) => {
+  router.get("/", requirePermission("change", "read"), async (req, res) => {
     const query = ListAnalysesQuerySchema.parse(req.query);
-    const items = await changeService.listAnalyses({
-      ...(query.logicalDocumentId ? { logicalDocumentId: query.logicalDocumentId } : {}),
-      ...(query.organizationId ? { organizationId: query.organizationId } : {}),
-    });
+    const items = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      changeService.listAnalyses({
+        organizationId: auth.organizationId,
+        ...(query.logicalDocumentId ? { logicalDocumentId: query.logicalDocumentId } : {}),
+      }),
+    );
     res.status(200).json({ items });
   });
 
-  router.get("/:analysisId", async (req, res) => {
+  router.get("/:analysisId", requirePermission("change", "read"), async (req, res) => {
     const { analysisId } = AnalysisIdParamsSchema.parse(req.params);
-    const query = FindingDecisionsQuerySchema.parse(req.query);
-    const analysis = await changeService.getAnalysisById(analysisId, query.organizationId);
+    const analysis = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      changeService.getAnalysisById(analysisId, auth.organizationId),
+    );
     res.status(200).json({ analysis });
   });
 
-  router.get("/:analysisId/findings", async (req, res) => {
+  router.get("/:analysisId/findings", requirePermission("change", "read"), async (req, res) => {
     const { analysisId } = AnalysisIdParamsSchema.parse(req.params);
     const query = BaseFindingsFilterSchema.parse(req.query);
-    const items = await changeService.listFindings(analysisId, {
-      ...(query.organizationId ? { organizationId: query.organizationId } : {}),
-      ...(query.documentId ? { documentId: query.documentId } : {}),
-      ...(query.impactCategory ? { impactCategory: query.impactCategory } : {}),
-      ...(query.classification ? { classification: query.classification } : {}),
-      ...(query.relationshipType ? { relationshipType: query.relationshipType } : {}),
-      ...(query.severity ? { severity: query.severity } : {}),
-      ...(query.reviewStatus ? { reviewStatus: query.reviewStatus } : {}),
-    });
+    const items = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      changeService.listFindings(analysisId, {
+        organizationId: auth.organizationId,
+        ...(query.documentId ? { documentId: query.documentId } : {}),
+        ...(query.impactCategory ? { impactCategory: query.impactCategory } : {}),
+        ...(query.classification ? { classification: query.classification } : {}),
+        ...(query.relationshipType ? { relationshipType: query.relationshipType } : {}),
+        ...(query.severity ? { severity: query.severity } : {}),
+        ...(query.reviewStatus ? { reviewStatus: query.reviewStatus } : {}),
+      }),
+    );
     res.status(200).json({ items });
   });
 
   return router;
 }
 
-export function createImpactFindingsRouter({ changeService }: ChangesRouterOptions): Router {
+export function createImpactFindingsRouter({
+  changeService,
+  tenantRunner,
+}: ChangesRouterOptions): Router {
   const router = Router();
 
-  router.get("/", async (req, res) => {
+  router.get("/", requirePermission("change", "read"), async (req, res) => {
     const query = ListAllFindingsQuerySchema.parse(req.query);
-    const result = await changeService.listAllFindings({
-      ...(query.organizationId ? { organizationId: query.organizationId } : {}),
-      ...(query.analysisId ? { analysisId: query.analysisId } : {}),
-      ...(query.documentId ? { documentId: query.documentId } : {}),
-      ...(query.impactCategory ? { impactCategory: query.impactCategory } : {}),
-      ...(query.classification ? { classification: query.classification } : {}),
-      ...(query.relationshipType ? { relationshipType: query.relationshipType } : {}),
-      ...(query.severity ? { severity: query.severity } : {}),
-      ...(query.reviewStatus ? { reviewStatus: query.reviewStatus } : {}),
-      ...(query.limit !== undefined ? { limit: query.limit } : {}),
-      ...(query.offset !== undefined ? { offset: query.offset } : {}),
-    });
+    const result = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      changeService.listAllFindings({
+        organizationId: auth.organizationId,
+        ...(query.analysisId ? { analysisId: query.analysisId } : {}),
+        ...(query.documentId ? { documentId: query.documentId } : {}),
+        ...(query.impactCategory ? { impactCategory: query.impactCategory } : {}),
+        ...(query.classification ? { classification: query.classification } : {}),
+        ...(query.relationshipType ? { relationshipType: query.relationshipType } : {}),
+        ...(query.severity ? { severity: query.severity } : {}),
+        ...(query.reviewStatus ? { reviewStatus: query.reviewStatus } : {}),
+        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        ...(query.offset !== undefined ? { offset: query.offset } : {}),
+      }),
+    );
     res.status(200).json(result);
   });
 
-  router.post("/:findingId/approve", async (req, res) => {
+  router.post("/:findingId/approve", requirePermission("change", "review"), async (req, res) => {
     const { findingId } = FindingIdParamsSchema.parse(req.params);
     const body = ReviewDecisionBodySchema.parse(req.body ?? {});
-    const finding = await changeService.reviewFinding({
-      findingId,
-      decision: "approved",
-      ...(body.reviewer ? { reviewerIdentity: body.reviewer } : {}),
-      ...(body.note ? { decisionNote: body.note } : {}),
-      ...(body.idempotencyKey ? { idempotencyKey: body.idempotencyKey } : {}),
-      ...(body.expectedVersion !== undefined ? { expectedVersion: body.expectedVersion } : {}),
-      ...(body.organizationId ? { organizationId: body.organizationId } : {}),
-    });
+    const finding = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      changeService.reviewFinding({
+        findingId,
+        organizationId: auth.organizationId,
+        decision: "approved",
+        reviewerIdentity: auth.reviewerIdentity,
+        ...(body.note ? { decisionNote: body.note } : {}),
+        ...(body.idempotencyKey ? { idempotencyKey: body.idempotencyKey } : {}),
+        ...(body.expectedVersion !== undefined ? { expectedVersion: body.expectedVersion } : {}),
+      }),
+    );
     res.status(200).json({ finding });
   });
 
-  router.post("/:findingId/reject", async (req, res) => {
+  router.post("/:findingId/reject", requirePermission("change", "review"), async (req, res) => {
     const { findingId } = FindingIdParamsSchema.parse(req.params);
     const body = ReviewDecisionBodySchema.parse(req.body ?? {});
-    const finding = await changeService.reviewFinding({
-      findingId,
-      decision: "rejected",
-      ...(body.reviewer ? { reviewerIdentity: body.reviewer } : {}),
-      ...(body.note ? { decisionNote: body.note } : {}),
-      ...(body.idempotencyKey ? { idempotencyKey: body.idempotencyKey } : {}),
-      ...(body.expectedVersion !== undefined ? { expectedVersion: body.expectedVersion } : {}),
-      ...(body.organizationId ? { organizationId: body.organizationId } : {}),
-    });
+    const finding = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      changeService.reviewFinding({
+        findingId,
+        organizationId: auth.organizationId,
+        decision: "rejected",
+        reviewerIdentity: auth.reviewerIdentity,
+        ...(body.note ? { decisionNote: body.note } : {}),
+        ...(body.idempotencyKey ? { idempotencyKey: body.idempotencyKey } : {}),
+        ...(body.expectedVersion !== undefined ? { expectedVersion: body.expectedVersion } : {}),
+      }),
+    );
     res.status(200).json({ finding });
   });
 
-  router.get("/:findingId/decisions", async (req, res) => {
+  router.get("/:findingId/decisions", requirePermission("change", "read"), async (req, res) => {
     const { findingId } = FindingIdParamsSchema.parse(req.params);
-    const query = FindingDecisionsQuerySchema.parse(req.query);
-    const items = await changeService.getFindingDecisions(findingId, query.organizationId);
+    const items = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
+      changeService.getFindingDecisions(findingId, auth.organizationId),
+    );
     res.status(200).json({ findingId, items });
   });
 

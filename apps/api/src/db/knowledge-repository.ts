@@ -1,5 +1,8 @@
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { AppDatabase } from "./client.js";
+import {
+  getActiveTenantOrganizationId,
+} from "./tenant-context.js";
 import type { ClaimDetailRecord, DrizzleExtractionRepository } from "./extraction-repository.js";
 import {
   claimEvidence,
@@ -704,7 +707,10 @@ export class DrizzleKnowledgeRepository {
     organizationId?: string;
     supersededClaimIds?: Set<string>;
   }): Promise<{ detected: number; inserted: number }> {
-    const orgId = input?.organizationId ?? "default";
+    const orgId = input?.organizationId ?? getActiveTenantOrganizationId();
+    if (!orgId) {
+      throw new Error("organizationId is required for detectAndPersistOrganizationContradictions");
+    }
     const docRows = await this.db
       .select()
       .from(documents)
@@ -779,7 +785,10 @@ export class DrizzleKnowledgeRepository {
     embeddingService?: KnowledgeEmbeddingService,
   ): Promise<KnowledgeSearchResult> {
     const mode = filter.mode ?? "hybrid";
-    const orgId = filter.organizationId ?? "default";
+    const orgId = filter.organizationId ?? getActiveTenantOrganizationId();
+    if (!orgId) {
+      throw new Error("organizationId is required for searchKnowledge");
+    }
     const limit = Math.max(1, Math.min(100, filter.limit ?? 20));
     const offset = Math.max(0, filter.offset ?? 0);
     const trimmedQuery = filter.query?.trim() ?? "";
@@ -1005,7 +1014,10 @@ export class DrizzleKnowledgeRepository {
     limit?: number;
     offset?: number;
   }): Promise<{ items: KnowledgeEntityWithStats[]; total: number }> {
-    const orgId = filter?.organizationId ?? "default";
+    const orgId = filter?.organizationId ?? getActiveTenantOrganizationId();
+    if (!orgId) {
+      throw new Error("organizationId is required for listEntities");
+    }
     const limit = Math.max(1, Math.min(100, filter?.limit ?? 50));
     const offset = Math.max(0, filter?.offset ?? 0);
     const conditions = [eq(knowledgeEntities.organizationId, orgId)];
@@ -1123,7 +1135,10 @@ export class DrizzleKnowledgeRepository {
     limit?: number;
     offset?: number;
   }): Promise<{ items: KnowledgeRelationshipWithMeta[]; total: number }> {
-    const orgId = filter?.organizationId ?? "default";
+    const orgId = filter?.organizationId ?? getActiveTenantOrganizationId();
+    if (!orgId) {
+      throw new Error("organizationId is required for listRelationships");
+    }
     const limit = Math.max(1, Math.min(200, filter?.limit ?? 50));
     const offset = Math.max(0, filter?.offset ?? 0);
 

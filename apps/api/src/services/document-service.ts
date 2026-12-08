@@ -63,6 +63,7 @@ export interface DocumentVersionSummaryDto {
 
 export interface LogicalDocumentGroupDto {
   id: string;
+  organizationId: string;
   title: string;
   currentDocumentId: string | null;
   createdAt: string;
@@ -72,6 +73,7 @@ export interface LogicalDocumentGroupDto {
 
 export interface DocumentDto {
   id: string;
+  organizationId: string;
   logicalDocumentId: string | null;
   versionNumber: number;
   previousVersionId: string | null;
@@ -151,6 +153,7 @@ export function toDocumentDto(
   // Explicitly omit `storageKey` and filesystem paths from API responses
   return {
     id: row.id,
+    organizationId: row.organizationId,
     logicalDocumentId: row.logicalDocumentId,
     versionNumber: row.versionNumber,
     previousVersionId: row.previousVersionId,
@@ -200,6 +203,7 @@ export class DocumentService {
   }
 
   async uploadDocument(input: {
+    organizationId: string;
     originalFilename: string;
     declaredMimeType: string;
     buffer: Buffer;
@@ -213,7 +217,10 @@ export class DocumentService {
       maxUploadBytes: this.maxUploadBytes,
     });
 
-    const existingId = await this.repository.findIdByContentHash(validated.contentHash);
+    const existingId = await this.repository.findIdByContentHash(
+      validated.contentHash,
+      input.organizationId,
+    );
     if (existingId) {
       throw new AppError(
         409,
@@ -229,6 +236,7 @@ export class DocumentService {
     let created: { document: DocumentRow; parseAttempt: ParseAttemptRow };
     try {
       created = await this.repository.createAndQueueParse({
+        organizationId: input.organizationId,
         filename: validated.filename,
         mimeType: validated.mimeType,
         sizeBytes: validated.sizeBytes,
@@ -261,7 +269,11 @@ export class DocumentService {
       throw new AppError(500, "DOCUMENT_INSERT_FAILED", "Failed to save document metadata");
     }
 
-    await this.dispatchParseJob(created.document.id, created.parseAttempt);
+    await this.dispatchParseJob(
+      created.document.id,
+      created.document.organizationId,
+      created.parseAttempt,
+    );
     const refreshed = await this.repository.findById(created.document.id);
     if (refreshed) {
       return toDocumentDto(refreshed.document, refreshed.latestAttempt);
@@ -269,13 +281,20 @@ export class DocumentService {
     return toDocumentDto(created.document, created.parseAttempt);
   }
 
-  async reparseDocument(id: string): Promise<DocumentDto> {
+  async reparseDocument(id: string, organizationId?: string): Promise<DocumentDto> {
+    if (organizationId) {
+      await this.getDocumentById(id, organizationId);
+    }
     const queued = await this.repository.requestReparse(id);
     if (!queued) {
       throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found");
     }
 
-    await this.dispatchParseJob(queued.document.id, queued.parseAttempt);
+    await this.dispatchParseJob(
+      queued.document.id,
+      queued.document.organizationId,
+      queued.parseAttempt,
+    );
     const refreshed = await this.repository.findById(queued.document.id);
     if (refreshed) {
       return toDocumentDto(refreshed.document, refreshed.latestAttempt);
@@ -283,10 +302,15 @@ export class DocumentService {
     return toDocumentDto(queued.document, queued.parseAttempt);
   }
 
-  private async dispatchParseJob(documentId: string, parseAttempt: ParseAttemptRow): Promise<void> {
+  private async dispatchParseJob(
+    documentId: string,
+    organizationId: string,
+    parseAttempt: ParseAttemptRow,
+  ): Promise<void> {
     try {
       const bossJobId = await this.parseQueue.enqueue({
         documentId,
+        organizationId,
         attemptId: parseAttempt.id,
         jobGeneration: parseAttempt.jobGeneration,
       });
@@ -306,20 +330,24 @@ export class DocumentService {
     }
   }
 
-  async listDocuments(filter?: { status?: DocumentStatus }): Promise<DocumentDto[]> {
+  async listDocuments(filter?: {
+    status?: DocumentStatus;
+    organizationId?: string;
+  }): Promise<DocumentDto[]> {
     const rows: DocumentWithLatestAttempt[] = await this.repository.findAll(filter);
     return rows.map((item) => toDocumentDto(item.document, item.latestAttempt));
   }
 
-  async getDocumentById(id: string): Promise<DocumentDetailDto> {
+  async getDocumentById(id: string, organizationId?: string): Promise<DocumentDetailDto> {
     const record = await this.repository.findById(id);
-    if (!record) {
+    if (!record || (organizationId && record.document.organizationId !== organizationId)) {
       throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found");
     }
     return toDocumentDetailDto(record);
   }
 
   async linkDocumentVersion(input: {
+    organizationId?: string;
     documentId: string;
     previousDocumentId: string;
     logicalTitle?: string;
@@ -331,10 +359,11 @@ export class DocumentService {
     return toDocumentDetailDto(record);
   }
 
-  async listLogicalDocuments(): Promise<LogicalDocumentGroupDto[]> {
-    const groups = await this.repository.listLogicalDocuments();
+  async listLogicalDocuments(organizationId?: string): Promise<LogicalDocumentGroupDto[]> {
+    const groups = await this.repository.listLogicalDocuments(organizationId);
     return groups.map(({ logicalDocument, versions }) => ({
       id: logicalDocument.id,
+      organizationId: logicalDocument.organizationId,
       title: logicalDocument.title,
       currentDocumentId: logicalDocument.currentDocumentId,
       createdAt: logicalDocument.createdAt.toISOString(),
@@ -343,7 +372,10 @@ export class DocumentService {
     }));
   }
 
-  async deleteDocument(id: string): Promise<{ deletedId: string }> {
+  async deleteDocument(id: string, organizationId?: string): Promise<{ deletedId: string }> {
+    if (organizationId) {
+      await this.getDocumentById(id, organizationId);
+    }
     const deletedId = await this.repository.deleteWithStorageRollback(id, (storageKey) =>
       this.storage.delete(storageKey),
     );

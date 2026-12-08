@@ -1,9 +1,17 @@
+import { toNodeHandler } from "better-auth/node";
 import cors from "cors";
 import express, { type Express } from "express";
+import type { TessivraAuth } from "./auth/auth.js";
 import { DEFAULT_MAX_UPLOAD_BYTES, type AppEnv } from "./config/env.js";
-import type { DatabaseHealthStatus } from "./db/client.js";
+import type { AppDatabase, DatabaseHealthStatus } from "./db/client.js";
+import {
+  requireAuth,
+  type AuthContextResolver,
+  type TenantTransactionRunner,
+} from "./middleware/auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { buildOpenApiDocument } from "./openapi/spec.js";
+import { createSessionContextRouter } from "./routes/auth.js";
 import { createChangesRouter, createImpactFindingsRouter } from "./routes/changes.js";
 import { createClaimsRouter, createExtractionStatusRouter } from "./routes/claims.js";
 import { createDocumentsRouter } from "./routes/documents.js";
@@ -19,6 +27,10 @@ export const APP_VERSION = "0.1.0";
 export interface CreateAppDependencies {
   env: Pick<AppEnv, "CORS_ORIGIN"> & { MAX_UPLOAD_BYTES?: number };
   checkDatabase: () => Promise<DatabaseHealthStatus>;
+  auth?: TessivraAuth;
+  systemDb?: AppDatabase;
+  authResolver?: AuthContextResolver;
+  tenantRunner?: TenantTransactionRunner;
   documentService?: DocumentService;
   extractionService?: ExtractionService;
   changeService?: ChangeAnalysisService;
@@ -28,6 +40,10 @@ export interface CreateAppDependencies {
 export function createApp({
   env,
   checkDatabase,
+  auth,
+  systemDb,
+  authResolver,
+  tenantRunner,
   documentService,
   extractionService,
   changeService,
@@ -48,9 +64,15 @@ export function createApp({
     cors({
       origin: env.CORS_ORIGIN,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      credentials: false,
+      allowedHeaders: ["Content-Type", "Authorization", "X-Organization-Id"],
+      credentials: true,
     }),
   );
+
+  // Better Auth requires mounting BEFORE express.json() so it handles raw request streams cleanly
+  if (auth) {
+    app.all("/api/auth/*splat", toNodeHandler(auth));
+  }
 
   app.use(express.json({ limit: "1mb" }));
 
@@ -61,30 +83,77 @@ export function createApp({
   });
 
   app.use("/api", createHealthRouter({ version: APP_VERSION, checkDatabase }));
+  app.use(
+    "/api/session",
+    createSessionContextRouter({
+      ...(auth ? { auth } : {}),
+      ...(systemDb ? { systemDb } : {}),
+      ...(authResolver ? { authResolver } : {}),
+    }),
+  );
+
+  const authGate = requireAuth(authResolver);
 
   if (documentService) {
     app.use(
       "/api/documents",
+      authGate,
       createDocumentsRouter({
         documentService,
         ...(extractionService ? { extractionService } : {}),
         maxUploadBytes: env.MAX_UPLOAD_BYTES ?? DEFAULT_MAX_UPLOAD_BYTES,
+        ...(tenantRunner ? { tenantRunner } : {}),
       }),
     );
   }
 
   if (extractionService) {
-    app.use("/api/claims", createClaimsRouter({ extractionService }));
-    app.use("/api/extraction", createExtractionStatusRouter({ extractionService }));
+    app.use(
+      "/api/claims",
+      authGate,
+      createClaimsRouter({
+        extractionService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
+    app.use(
+      "/api/extraction",
+      authGate,
+      createExtractionStatusRouter({
+        extractionService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
   }
 
   if (changeService) {
-    app.use("/api/changes", createChangesRouter({ changeService }));
-    app.use("/api/impact-findings", createImpactFindingsRouter({ changeService }));
+    app.use(
+      "/api/changes",
+      authGate,
+      createChangesRouter({
+        changeService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
+    app.use(
+      "/api/impact-findings",
+      authGate,
+      createImpactFindingsRouter({
+        changeService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
   }
 
   if (knowledgeService) {
-    app.use("/api/knowledge", createKnowledgeRouter({ knowledgeService }));
+    app.use(
+      "/api/knowledge",
+      authGate,
+      createKnowledgeRouter({
+        knowledgeService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
   }
 
   app.use(notFoundHandler);

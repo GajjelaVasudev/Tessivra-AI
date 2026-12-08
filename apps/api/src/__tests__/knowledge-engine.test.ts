@@ -534,6 +534,17 @@ describe("Sprint 1 — Organizational Knowledge Model, Embeddings, Version Compa
           latencyMs: 2,
           pgvector: { installed: true, version: "0.8.0" },
         }),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-kb-test",
+          userEmail: "kb@tessivra.local",
+          userName: "KB Tester",
+          organizationId: "default",
+          organizationName: "Test Org",
+          organizationSlug: "test-org",
+          role: "owner",
+          reviewerIdentity: "KB Tester <kb@tessivra.local>",
+        }),
       knowledgeService: mockKnowledgeService as never,
     });
 

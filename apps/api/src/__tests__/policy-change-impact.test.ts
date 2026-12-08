@@ -183,9 +183,11 @@ class InMemoryVersionDocumentRepo implements DocumentRepository {
   public readonly logicalDocs = new Map<string, LogicalDocumentRow>();
   public readonly rows = new Map<string, DocumentRow>();
 
-  findIdByContentHash(contentHash: string): Promise<string | null> {
+  findIdByContentHash(contentHash: string, organizationId?: string): Promise<string | null> {
     for (const r of this.rows.values()) {
-      if (r.contentHash === contentHash) return Promise.resolve(r.id);
+      if (r.contentHash === contentHash && (!organizationId || r.organizationId === organizationId)) {
+        return Promise.resolve(r.id);
+      }
     }
     return Promise.resolve(null);
   }
@@ -215,6 +217,7 @@ class InMemoryVersionDocumentRepo implements DocumentRepository {
       if (!logicalDocumentId) {
         const logical: LogicalDocumentRow = {
           id: crypto.randomUUID(),
+          organizationId: input.organizationId,
           title: input.logicalTitle ?? prev.filename,
           currentDocumentId: null,
           createdAt: now,
@@ -229,6 +232,7 @@ class InMemoryVersionDocumentRepo implements DocumentRepository {
     }
 
     const doc = makeDoc({
+      organizationId: input.organizationId,
       filename: input.filename,
       mimeType: input.mimeType,
       sizeBytes: input.sizeBytes,
@@ -336,6 +340,7 @@ class InMemoryVersionDocumentRepo implements DocumentRepository {
     if (!logicalId) {
       const logical: LogicalDocumentRow = {
         id: crypto.randomUUID(),
+        organizationId: prev.organizationId,
         title: input.logicalTitle ?? prev.filename,
         currentDocumentId: doc.id,
         createdAt: now,
@@ -878,6 +883,17 @@ describe("Policy change detection, organizational impact, versioning & review AP
             latencyMs: 1,
             pgvector: { installed: true, version: "0.8.0" },
           }),
+        authResolver: () =>
+          Promise.resolve({
+            userId: "user-impact-test",
+            userEmail: "impact@tessivra.local",
+            userName: "Impact Tester",
+            organizationId: "default",
+            organizationName: "Test Org",
+            organizationSlug: "test-org",
+            role: "owner",
+            reviewerIdentity: "Impact Tester <impact@tessivra.local>",
+          }),
         documentService: docService,
       });
 
@@ -1308,6 +1324,17 @@ describe("Policy change detection, organizational impact, versioning & review AP
           connected: true,
           latencyMs: 1,
           pgvector: { installed: true, version: "0.8.0" },
+        }),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-impact-test",
+          userEmail: "impact@tessivra.local",
+          userName: "Impact Tester",
+          organizationId: "default",
+          organizationName: "Test Org",
+          organizationSlug: "test-org",
+          role: "owner",
+          reviewerIdentity: "Impact Tester <impact@tessivra.local>",
         }),
       changeService: service,
     });
@@ -1856,6 +1883,7 @@ describe("Policy change detection, organizational impact, versioning & review AP
       aiMode: "mock",
       modelName: "gemini-2.5-flash",
     });
+    let activeTestOrg = "default";
     const app = createApp({
       env: { CORS_ORIGIN: "http://localhost:5173" },
       checkDatabase: () =>
@@ -1863,6 +1891,17 @@ describe("Policy change detection, organizational impact, versioning & review AP
           connected: true,
           latencyMs: 1,
           pgvector: { installed: true, version: "0.8.0" },
+        }),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-impact-test",
+          userEmail: "alice@tessivra.local",
+          userName: "Alice",
+          organizationId: activeTestOrg,
+          organizationName: "Test Org",
+          organizationSlug: "test-org",
+          role: "reviewer",
+          reviewerIdentity: "Alice <alice@tessivra.local>",
         }),
       changeService: service,
     });
@@ -1882,9 +1921,15 @@ describe("Policy change detection, organizational impact, versioning & review AP
     const badFilter = await request(app).get("/api/impact-findings?severity=invalid_sev");
     expect(badFilter.status).toBe(400);
 
-    const otherOrg = await request(app).get("/api/impact-findings?organizationId=other-tenant");
+    // Cross-tenant query param override rejected cleanly (403); switching authenticated org returns empty set
+    const spoofedOrgRes = await request(app).get("/api/impact-findings?organizationId=other-tenant");
+    expect(spoofedOrgRes.status).toBe(403);
+
+    activeTestOrg = "other-tenant";
+    const otherOrg = await request(app).get("/api/impact-findings");
     expect(otherOrg.status).toBe(200);
     expect((otherOrg.body as { total: number }).total).toBe(0);
+    activeTestOrg = "default";
 
     // Approve with idempotencyKey + expectedVersion
     const idemKey = "review-op-1";

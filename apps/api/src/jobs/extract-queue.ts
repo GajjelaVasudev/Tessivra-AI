@@ -16,6 +16,7 @@ export function getExtractQueueName(aiMode: GeminiMode): string {
 
 export interface ExtractJobPayload {
   documentId: string;
+  organizationId?: string;
   runId: string;
   jobGeneration: number;
   aiMode?: GeminiMode;

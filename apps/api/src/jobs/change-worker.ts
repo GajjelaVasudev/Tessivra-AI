@@ -16,6 +16,7 @@ import {
 
 const ChangeAnalysisJobPayloadSchema = z.object({
   analysisId: z.uuid(),
+  organizationId: z.string().trim().min(1).optional(),
   previousDocumentId: z.uuid(),
   newDocumentId: z.uuid(),
   analysisGeneration: z.number().int().min(1),
@@ -36,6 +37,10 @@ export interface ChangeAnalysisWorkerDependencies {
   repository: ChangeAnalysisRepository;
   changeDetector: PolicyChangeDetector;
   retryLimit?: number;
+  runInOrgScope?: (
+    input: { documentId: string; organizationId?: string },
+    fn: () => Promise<void>,
+  ) => Promise<void>;
   onAnalysisPublished?: (event: ChangeAnalysisPublishedEvent) => Promise<unknown>;
 }
 
@@ -43,17 +48,22 @@ export class PolicyChangeAnalysisWorker {
   private readonly repository: ChangeAnalysisRepository;
   private readonly changeDetector: PolicyChangeDetector;
   private readonly retryLimit: number;
+  private readonly runInOrgScope:
+    | ((input: { documentId: string; organizationId?: string }, fn: () => Promise<void>) => Promise<void>)
+    | undefined;
   private readonly onAnalysisPublished?: (event: ChangeAnalysisPublishedEvent) => Promise<unknown>;
 
   constructor({
     repository,
     changeDetector,
     retryLimit = ANALYZE_JOB_RETRY_LIMIT,
+    runInOrgScope,
     onAnalysisPublished,
   }: ChangeAnalysisWorkerDependencies) {
     this.repository = repository;
     this.changeDetector = changeDetector;
     this.retryLimit = retryLimit;
+    this.runInOrgScope = runInOrgScope;
     this.onAnalysisPublished = onAnalysisPublished;
   }
 
@@ -68,83 +78,95 @@ export class PolicyChangeAnalysisWorker {
     }
     const payload: ChangeAnalysisJobPayload = parsed.data;
 
-    const claim = await this.repository.claimAnalysisRun({
-      analysisId: payload.analysisId,
-      analysisGeneration: payload.analysisGeneration,
-      pgBossJobId: input.jobId,
-    });
-
-    if (!claim.claimed) {
-      return;
-    }
-
-    try {
-      const detected = await this.changeDetector.detectChanges({
-        previousClaims: claim.previousClaims,
-        newClaims: claim.newClaims,
-      });
-
-      const findings = analyzeOrganizationalImpact({
-        changes: detected.changes,
-        candidateDocuments: claim.candidateDocuments,
-        previousClaims: claim.previousClaims,
-        newClaims: claim.newClaims,
-        knowledgeGraph: claim.knowledgeGraph,
-      });
-
-      const supersededIds = new Set(
-        detected.changes
-          .filter(
-            (ch) =>
-              Boolean(ch.previousClaimId) &&
-              (ch.changeType === "modified" || ch.changeType === "removed"),
-          )
-          .map((ch) => ch.previousClaimId as string),
-      );
-      const contradictions = detectActiveContradictions({
-        claims: [
-          ...claim.newClaims.map((c) => ({
-            ...c,
-            documentVersionNumber: claim.newDocument.versionNumber,
-          })),
-          ...claim.candidateDocuments.flatMap((doc) =>
-            doc.claims.map((c) => ({
-              ...c,
-              documentVersionNumber: doc.document.versionNumber,
-            })),
-          ),
-        ],
-        supersededClaimIds: supersededIds,
-      });
-
-      const completion = await this.repository.completeAnalysisSuccess({
+    const execute = async (): Promise<void> => {
+      const claim = await this.repository.claimAnalysisRun({
         analysisId: payload.analysisId,
         analysisGeneration: payload.analysisGeneration,
-        changes: detected.changes,
-        unchangedCount: detected.unchangedCount,
-        contradictionsCount: contradictions.length,
-        supersessionsCount: supersededIds.size,
-        findings,
-        usageRecords: detected.usageRecords,
+        pgBossJobId: input.jobId,
       });
 
-      if (completion.published && this.onAnalysisPublished) {
-        await this.onAnalysisPublished({
-          analysisId: payload.analysisId,
-          organizationId: claim.newDocument.organizationId,
-          previousDocumentId: claim.previousDocument.id,
-          previousDocumentVersionNumber: claim.previousDocument.versionNumber,
-          newDocumentId: claim.newDocument.id,
-          newDocumentVersionNumber: claim.newDocument.versionNumber,
-          changes: detected.changes,
-          contradictions,
-        });
+      if (!claim.claimed) {
+        return;
       }
-    } catch (err: unknown) {
-      const failure = classifyFailure(err);
 
-      if (failure.retryable && input.retryCount < this.retryLimit) {
-        await this.repository.completeAnalysisRetryWait({
+      try {
+        const detected = await this.changeDetector.detectChanges({
+          previousClaims: claim.previousClaims,
+          newClaims: claim.newClaims,
+        });
+
+        const findings = analyzeOrganizationalImpact({
+          changes: detected.changes,
+          candidateDocuments: claim.candidateDocuments,
+          previousClaims: claim.previousClaims,
+          newClaims: claim.newClaims,
+          knowledgeGraph: claim.knowledgeGraph,
+        });
+
+        const supersededIds = new Set(
+          detected.changes
+            .filter(
+              (ch) =>
+                Boolean(ch.previousClaimId) &&
+                (ch.changeType === "modified" || ch.changeType === "removed"),
+            )
+            .map((ch) => ch.previousClaimId as string),
+        );
+        const contradictions = detectActiveContradictions({
+          claims: [
+            ...claim.newClaims.map((c) => ({
+              ...c,
+              documentVersionNumber: claim.newDocument.versionNumber,
+            })),
+            ...claim.candidateDocuments.flatMap((doc) =>
+              doc.claims.map((c) => ({
+                ...c,
+                documentVersionNumber: doc.document.versionNumber,
+              })),
+            ),
+          ],
+          supersededClaimIds: supersededIds,
+        });
+
+        const completion = await this.repository.completeAnalysisSuccess({
+          analysisId: payload.analysisId,
+          analysisGeneration: payload.analysisGeneration,
+          changes: detected.changes,
+          unchangedCount: detected.unchangedCount,
+          contradictionsCount: contradictions.length,
+          supersessionsCount: supersededIds.size,
+          findings,
+          usageRecords: detected.usageRecords,
+        });
+
+        if (completion.published && this.onAnalysisPublished) {
+          await this.onAnalysisPublished({
+            analysisId: payload.analysisId,
+            organizationId: claim.newDocument.organizationId,
+            previousDocumentId: claim.previousDocument.id,
+            previousDocumentVersionNumber: claim.previousDocument.versionNumber,
+            newDocumentId: claim.newDocument.id,
+            newDocumentVersionNumber: claim.newDocument.versionNumber,
+            changes: detected.changes,
+            contradictions,
+          });
+        }
+      } catch (err: unknown) {
+        const failure = classifyFailure(err);
+
+        if (failure.retryable && input.retryCount < this.retryLimit) {
+          await this.repository.completeAnalysisRetryWait({
+            analysisId: payload.analysisId,
+            analysisGeneration: payload.analysisGeneration,
+            errorCode: failure.code,
+            errorCategory: failure.category,
+            errorMessage: failure.message,
+            usageRecords: [],
+          });
+          throw err;
+        }
+
+        await this.repository.completeAnalysisFailure({
           analysisId: payload.analysisId,
           analysisGeneration: payload.analysisGeneration,
           errorCode: failure.code,
@@ -152,18 +174,20 @@ export class PolicyChangeAnalysisWorker {
           errorMessage: failure.message,
           usageRecords: [],
         });
-        throw err;
       }
+    };
 
-      await this.repository.completeAnalysisFailure({
-        analysisId: payload.analysisId,
-        analysisGeneration: payload.analysisGeneration,
-        errorCode: failure.code,
-        errorCategory: failure.category,
-        errorMessage: failure.message,
-        usageRecords: [],
-      });
+    if (this.runInOrgScope) {
+      await this.runInOrgScope(
+        {
+          documentId: payload.newDocumentId,
+          ...(payload.organizationId ? { organizationId: payload.organizationId } : {}),
+        },
+        execute,
+      );
+      return;
     }
+    await execute();
   }
 
   async registerWithBoss(boss: PgBoss): Promise<string> {

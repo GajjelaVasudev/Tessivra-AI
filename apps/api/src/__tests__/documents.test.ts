@@ -50,9 +50,9 @@ class InMemoryDocumentRepository implements DocumentRepository {
   public readonly sections = new Map<string, DocumentSectionRow[]>();
   public failNextInsert: Error | null = null;
 
-  findIdByContentHash(contentHash: string): Promise<string | null> {
+  findIdByContentHash(contentHash: string, organizationId?: string): Promise<string | null> {
     for (const row of this.rows.values()) {
-      if (row.contentHash === contentHash) {
+      if (row.contentHash === contentHash && (!organizationId || row.organizationId === organizationId)) {
         return Promise.resolve(row.id);
       }
     }
@@ -71,7 +71,7 @@ class InMemoryDocumentRepository implements DocumentRepository {
     const now = new Date();
     const doc: DocumentRow = {
       id: crypto.randomUUID(),
-      organizationId: "default",
+      organizationId: input.organizationId,
       filename: input.filename,
       mimeType: input.mimeType,
       sizeBytes: input.sizeBytes,
@@ -516,6 +516,17 @@ describe("Documents API endpoints & security protections", () => {
           latencyMs: 1,
           pgvector: { installed: true, version: "0.8.7" },
         }),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-docs-test",
+          userEmail: "docs@tessivra.local",
+          userName: "Docs Tester",
+          organizationId: "default",
+          organizationName: "Test Org",
+          organizationSlug: "test-org",
+          role: "owner",
+          reviewerIdentity: "Docs Tester <docs@tessivra.local>",
+        }),
       documentService,
     });
   });
@@ -723,6 +734,17 @@ describe("Documents API endpoints & security protections", () => {
           latencyMs: 1,
           pgvector: { installed: true, version: "0.8.7" },
         }),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-docs-test",
+          userEmail: "docs@tessivra.local",
+          userName: "Docs Tester",
+          organizationId: "default",
+          organizationName: "Test Org",
+          organizationSlug: "test-org",
+          role: "owner",
+          reviewerIdentity: "Docs Tester <docs@tessivra.local>",
+        }),
       documentService: new DocumentService({
         repository,
         storage: new LocalFilesystemStorage(blockingFile),
@@ -766,6 +788,17 @@ describe("Documents API endpoints & security protections", () => {
           connected: true,
           latencyMs: 1,
           pgvector: { installed: true, version: "0.8.7" },
+        }),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-docs-test",
+          userEmail: "docs@tessivra.local",
+          userName: "Docs Tester",
+          organizationId: "default",
+          organizationName: "Test Org",
+          organizationSlug: "test-org",
+          role: "owner",
+          reviewerIdentity: "Docs Tester <docs@tessivra.local>",
         }),
       documentService: new DocumentService({
         repository,

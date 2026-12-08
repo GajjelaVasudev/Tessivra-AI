@@ -476,6 +476,7 @@ describe("Docling normalization, HTTP client, and parse worker invariants", () =
     await storage.put(storageKey, fileBuf);
 
     const { document, parseAttempt: attempt1 } = await repo.createAndQueueParse({
+      organizationId: "default",
       filename: "refund.txt",
       mimeType: "text/plain",
       sizeBytes: fileBuf.length,
