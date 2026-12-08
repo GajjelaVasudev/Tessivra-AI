@@ -228,24 +228,28 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
     id: string,
     organizationId?: string,
   ): Promise<IntegrationConnectionRow | null> {
-    const conditions = [eq(integrationConnections.id, id)];
-    if (organizationId) {
-      conditions.push(eq(integrationConnections.organizationId, organizationId));
-    }
-    const rows = await this.db
-      .select()
-      .from(integrationConnections)
-      .where(and(...conditions))
-      .limit(1);
-    return rows[0] ?? null;
+    return this.db.transaction(async (tx) => {
+      const conditions = [eq(integrationConnections.id, id)];
+      if (organizationId) {
+        conditions.push(eq(integrationConnections.organizationId, organizationId));
+      }
+      const rows = await tx
+        .select()
+        .from(integrationConnections)
+        .where(and(...conditions))
+        .limit(1);
+      return rows[0] ?? null;
+    });
   }
 
   async listConnections(organizationId: string): Promise<IntegrationConnectionRow[]> {
-    return this.db
-      .select()
-      .from(integrationConnections)
-      .where(eq(integrationConnections.organizationId, organizationId))
-      .orderBy(desc(integrationConnections.updatedAt));
+    return this.db.transaction((tx) =>
+      tx
+        .select()
+        .from(integrationConnections)
+        .where(eq(integrationConnections.organizationId, organizationId))
+        .orderBy(desc(integrationConnections.updatedAt)),
+    );
   }
 
   async updateConnectionHealth(input: {
@@ -257,25 +261,29 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
     lastSyncAt?: Date;
     lastSyncAttemptAt?: Date;
   }): Promise<IntegrationConnectionRow | null> {
-    const safeErrorMsg = input.errorMessage ? redactSecretText(input.errorMessage).slice(0, 500) : null;
-    const rows = await this.db
-      .update(integrationConnections)
-      .set({
-        status: input.status,
-        lastErrorCode: input.errorCode === undefined ? null : input.errorCode,
-        lastErrorMessage: input.errorMessage === undefined ? null : safeErrorMsg,
-        ...(input.lastSyncAt ? { lastSyncAt: input.lastSyncAt } : {}),
-        ...(input.lastSyncAttemptAt ? { lastSyncAttemptAt: input.lastSyncAttemptAt } : {}),
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(integrationConnections.id, input.id),
-          eq(integrationConnections.organizationId, input.organizationId),
-        ),
-      )
-      .returning();
-    return rows[0] ?? null;
+    return this.db.transaction(async (tx) => {
+      const safeErrorMsg = input.errorMessage
+        ? redactSecretText(input.errorMessage).slice(0, 500)
+        : null;
+      const rows = await tx
+        .update(integrationConnections)
+        .set({
+          status: input.status,
+          lastErrorCode: input.errorCode === undefined ? null : input.errorCode,
+          lastErrorMessage: input.errorMessage === undefined ? null : safeErrorMsg,
+          ...(input.lastSyncAt ? { lastSyncAt: input.lastSyncAt } : {}),
+          ...(input.lastSyncAttemptAt ? { lastSyncAttemptAt: input.lastSyncAttemptAt } : {}),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(integrationConnections.id, input.id),
+            eq(integrationConnections.organizationId, input.organizationId),
+          ),
+        )
+        .returning();
+      return rows[0] ?? null;
+    });
   }
 
   async disconnectConnection(
@@ -385,36 +393,40 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
     connectionId: string,
     organizationId: string,
   ): Promise<IntegrationCredentialRow | null> {
-    const rows = await this.db
-      .select()
-      .from(integrationCredentials)
-      .where(
-        and(
-          eq(integrationCredentials.connectionId, connectionId),
-          eq(integrationCredentials.organizationId, organizationId),
-          isNull(integrationCredentials.revokedAt),
-        ),
-      )
-      .limit(1);
-    return rows[0] ?? null;
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(integrationCredentials)
+        .where(
+          and(
+            eq(integrationCredentials.connectionId, connectionId),
+            eq(integrationCredentials.organizationId, organizationId),
+            isNull(integrationCredentials.revokedAt),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
+    });
   }
 
   async revokeCredentials(connectionId: string, organizationId: string): Promise<void> {
     const now = new Date();
-    await this.db
-      .update(integrationCredentials)
-      .set({
-        encryptedPayload: "revoked",
-        revokedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(integrationCredentials.connectionId, connectionId),
-          eq(integrationCredentials.organizationId, organizationId),
-          isNull(integrationCredentials.revokedAt),
+    await this.db.transaction((tx) =>
+      tx
+        .update(integrationCredentials)
+        .set({
+          encryptedPayload: "revoked",
+          revokedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(integrationCredentials.connectionId, connectionId),
+            eq(integrationCredentials.organizationId, organizationId),
+            isNull(integrationCredentials.revokedAt),
+          ),
         ),
-      );
+    );
   }
 
   async createSyncRun(input: {
@@ -647,25 +659,14 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
     channelExpiresAt?: Date | null;
     lastSyncedAt?: Date | null;
   }): Promise<IntegrationCheckpointRow> {
-    const now = new Date();
-    const rows = await this.db
-      .insert(integrationCheckpoints)
-      .values({
-        organizationId: input.organizationId,
-        connectionId: input.connectionId,
-        scopeKey: input.scopeKey,
-        checkpointType: input.checkpointType,
-        cursorState: input.cursorState,
-        channelId: input.channelId ?? null,
-        resourceId: input.resourceId ?? null,
-        webhookTokenHash: input.webhookTokenHash ?? null,
-        channelExpiresAt: input.channelExpiresAt ?? null,
-        lastSyncedAt: input.lastSyncedAt ?? now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [integrationCheckpoints.connectionId, integrationCheckpoints.scopeKey],
-        set: {
+    return this.db.transaction(async (tx) => {
+      const now = new Date();
+      const rows = await tx
+        .insert(integrationCheckpoints)
+        .values({
+          organizationId: input.organizationId,
+          connectionId: input.connectionId,
+          scopeKey: input.scopeKey,
           checkpointType: input.checkpointType,
           cursorState: input.cursorState,
           channelId: input.channelId ?? null,
@@ -674,15 +675,28 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
           channelExpiresAt: input.channelExpiresAt ?? null,
           lastSyncedAt: input.lastSyncedAt ?? now,
           updatedAt: now,
-        },
-      })
-      .returning();
+        })
+        .onConflictDoUpdate({
+          target: [integrationCheckpoints.connectionId, integrationCheckpoints.scopeKey],
+          set: {
+            checkpointType: input.checkpointType,
+            cursorState: input.cursorState,
+            channelId: input.channelId ?? null,
+            resourceId: input.resourceId ?? null,
+            webhookTokenHash: input.webhookTokenHash ?? null,
+            channelExpiresAt: input.channelExpiresAt ?? null,
+            lastSyncedAt: input.lastSyncedAt ?? now,
+            updatedAt: now,
+          },
+        })
+        .returning();
 
-    const row = rows[0];
-    if (!row) {
-      throw new Error("Failed to upsert integration checkpoint");
-    }
-    return row;
+      const row = rows[0];
+      if (!row) {
+        throw new Error("Failed to upsert integration checkpoint");
+      }
+      return row;
+    });
   }
 
   async getCheckpoint(
@@ -690,18 +704,20 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
     scopeKey: string,
     organizationId: string,
   ): Promise<IntegrationCheckpointRow | null> {
-    const rows = await this.db
-      .select()
-      .from(integrationCheckpoints)
-      .where(
-        and(
-          eq(integrationCheckpoints.connectionId, connectionId),
-          eq(integrationCheckpoints.scopeKey, scopeKey),
-          eq(integrationCheckpoints.organizationId, organizationId),
-        ),
-      )
-      .limit(1);
-    return rows[0] ?? null;
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(integrationCheckpoints)
+        .where(
+          and(
+            eq(integrationCheckpoints.connectionId, connectionId),
+            eq(integrationCheckpoints.scopeKey, scopeKey),
+            eq(integrationCheckpoints.organizationId, organizationId),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
+    });
   }
 
   async listCheckpoints(
@@ -924,57 +940,59 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
     aclSnapshot?: string[];
     metadataJson?: Record<string, unknown>;
   }): Promise<ExternalResourceMappingRow> {
-    const now = new Date();
-    const rows = await this.db
-      .insert(externalResourceMappings)
-      .values({
-        organizationId: input.organizationId,
-        connectionId: input.connectionId,
-        externalResourceId: input.externalResourceId,
-        externalResourceType: input.externalResourceType,
-        logicalDocumentId: input.logicalDocumentId ?? null,
-        documentId: input.documentId ?? null,
-        externalRevision: input.externalRevision ?? null,
-        sourceModifiedAt: input.sourceModifiedAt ?? null,
-        lastIngestedAt: input.lastIngestedAt ?? null,
-        syncState: input.syncState ?? "active",
-        aclSnapshot: input.aclSnapshot ?? [],
-        metadataJson: input.metadataJson ?? {},
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [
-          externalResourceMappings.connectionId,
-          externalResourceMappings.externalResourceId,
-        ],
-        set: {
+    return this.db.transaction(async (tx) => {
+      const now = new Date();
+      const rows = await tx
+        .insert(externalResourceMappings)
+        .values({
+          organizationId: input.organizationId,
+          connectionId: input.connectionId,
+          externalResourceId: input.externalResourceId,
           externalResourceType: input.externalResourceType,
-          ...(input.logicalDocumentId !== undefined
-            ? { logicalDocumentId: input.logicalDocumentId }
-            : {}),
-          ...(input.documentId !== undefined ? { documentId: input.documentId } : {}),
-          ...(input.externalRevision !== undefined
-            ? { externalRevision: input.externalRevision }
-            : {}),
-          ...(input.sourceModifiedAt !== undefined
-            ? { sourceModifiedAt: input.sourceModifiedAt }
-            : {}),
-          ...(input.lastIngestedAt !== undefined
-            ? { lastIngestedAt: input.lastIngestedAt }
-            : {}),
-          ...(input.syncState !== undefined ? { syncState: input.syncState } : {}),
-          ...(input.aclSnapshot !== undefined ? { aclSnapshot: input.aclSnapshot } : {}),
-          ...(input.metadataJson !== undefined ? { metadataJson: input.metadataJson } : {}),
+          logicalDocumentId: input.logicalDocumentId ?? null,
+          documentId: input.documentId ?? null,
+          externalRevision: input.externalRevision ?? null,
+          sourceModifiedAt: input.sourceModifiedAt ?? null,
+          lastIngestedAt: input.lastIngestedAt ?? null,
+          syncState: input.syncState ?? "active",
+          aclSnapshot: input.aclSnapshot ?? [],
+          metadataJson: input.metadataJson ?? {},
           updatedAt: now,
-        },
-      })
-      .returning();
+        })
+        .onConflictDoUpdate({
+          target: [
+            externalResourceMappings.connectionId,
+            externalResourceMappings.externalResourceId,
+          ],
+          set: {
+            externalResourceType: input.externalResourceType,
+            ...(input.logicalDocumentId !== undefined
+              ? { logicalDocumentId: input.logicalDocumentId }
+              : {}),
+            ...(input.documentId !== undefined ? { documentId: input.documentId } : {}),
+            ...(input.externalRevision !== undefined
+              ? { externalRevision: input.externalRevision }
+              : {}),
+            ...(input.sourceModifiedAt !== undefined
+              ? { sourceModifiedAt: input.sourceModifiedAt }
+              : {}),
+            ...(input.lastIngestedAt !== undefined
+              ? { lastIngestedAt: input.lastIngestedAt }
+              : {}),
+            ...(input.syncState !== undefined ? { syncState: input.syncState } : {}),
+            ...(input.aclSnapshot !== undefined ? { aclSnapshot: input.aclSnapshot } : {}),
+            ...(input.metadataJson !== undefined ? { metadataJson: input.metadataJson } : {}),
+            updatedAt: now,
+          },
+        })
+        .returning();
 
-    const row = rows[0];
-    if (!row) {
-      throw new Error("Failed to upsert external resource mapping");
-    }
-    return row;
+      const row = rows[0];
+      if (!row) {
+        throw new Error("Failed to upsert external resource mapping");
+      }
+      return row;
+    });
   }
 
   async findResourceMapping(
@@ -982,18 +1000,20 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
     externalResourceId: string,
     organizationId: string,
   ): Promise<ExternalResourceMappingRow | null> {
-    const rows = await this.db
-      .select()
-      .from(externalResourceMappings)
-      .where(
-        and(
-          eq(externalResourceMappings.connectionId, connectionId),
-          eq(externalResourceMappings.externalResourceId, externalResourceId),
-          eq(externalResourceMappings.organizationId, organizationId),
-        ),
-      )
-      .limit(1);
-    return rows[0] ?? null;
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(externalResourceMappings)
+        .where(
+          and(
+            eq(externalResourceMappings.connectionId, connectionId),
+            eq(externalResourceMappings.externalResourceId, externalResourceId),
+            eq(externalResourceMappings.organizationId, organizationId),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
+    });
   }
 
   async listResourceMappings(
