@@ -387,10 +387,18 @@ export class DocumentService {
 }
 
 function isPgUniqueViolation(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const directCode = "code" in err ? (err as { code?: unknown }).code : undefined;
+  if (directCode === "23505") {
+    return true;
+  }
+  const cause = "cause" in err ? (err as { cause?: unknown }).cause : undefined;
   return (
-    typeof err === "object" &&
-    err !== null &&
-    "code" in err &&
-    (err as { code?: unknown }).code === "23505"
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    (cause as { code?: unknown }).code === "23505"
   );
 }

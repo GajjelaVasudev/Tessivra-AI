@@ -78,6 +78,13 @@
       "when": 1796670080262,
       "tag": "0010_m0_auth_rls_tenancy",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796699640977,
+      "tag": "0011_m0_integration_foundation",
+      "breakpoints": true
     }
   ]
 }

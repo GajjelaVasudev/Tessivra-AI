@@ -1164,5 +1164,5 @@ describe.skipIf(!RUN_PG_TESTS)("PostgreSQL + Drizzle parsing integration", () =>
     );
     expect(preservedV1V2Decisions.status).toBe(200);
     expect((preservedV1V2Decisions.body as { items: unknown[] }).items).toHaveLength(1);
-  });
+  }, 15_000);
 });

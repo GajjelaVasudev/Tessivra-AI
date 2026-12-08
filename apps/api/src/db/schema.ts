@@ -1391,3 +1391,5 @@ export const knowledgeRelationships = pgTable(
 
 export type KnowledgeRelationshipRow = typeof knowledgeRelationships.$inferSelect;
 export type NewKnowledgeRelationshipRow = typeof knowledgeRelationships.$inferInsert;
+
+export * from "./integration-schema.js";
