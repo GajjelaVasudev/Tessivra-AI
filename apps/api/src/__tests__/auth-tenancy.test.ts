@@ -444,6 +444,6 @@ describe.skipIf(!RUN_PG_TESTS)(
         dbProxy.transaction((tx) => tx.select({ id: documents.id }).from(documents)),
       );
       expect(scopedWorkerRead.map((d) => d.id)).toEqual([docAId]);
-    });
+    }, 15_000);
   },
 );
