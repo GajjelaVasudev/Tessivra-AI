@@ -58,7 +58,6 @@ export function ClaimsReviewPage() {
   const [selectedEntityId, setSelectedEntityId] = useState<string>("");
   const [searchResults, setSearchResults] = useState<KnowledgeSearchHitItem[] | null>(null);
   const [searching, setSearching] = useState<boolean>(false);
-  const [reviewerName, setReviewerName] = useState<string>("local-reviewer");
   const [loading, setLoading] = useState<boolean>(true);
   const [actingClaimId, setActingClaimId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -141,16 +140,14 @@ export function ClaimsReviewPage() {
     setActionMessage(null);
     setActingClaimId(claimId);
     try {
-      const updated = await decideClaimReview(claimId, decision, {
-        reviewer: reviewerName.trim() || "local-reviewer",
-      });
+      const updated = await decideClaimReview(claimId, decision);
       setClaims((prev) =>
         statusFilter !== "all" && updated.reviewStatus !== statusFilter
           ? prev.filter((c) => c.id !== claimId)
           : prev.map((c) => (c.id === claimId ? updated : c)),
       );
       setActionMessage(
-        `Claim marked as ${updated.reviewStatus} by ${updated.reviewedBy ?? "local-reviewer"}.`,
+        `Claim marked as ${updated.reviewStatus} by ${updated.reviewedBy ?? "authenticated reviewer"}.`,
       );
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to save review decision");
@@ -191,20 +188,8 @@ export function ClaimsReviewPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <label className="text-muted-foreground" htmlFor="reviewer-name-input">
-            Reviewer:
-          </label>
-          <input
-            id="reviewer-name-input"
-            type="text"
-            value={reviewerName}
-            onChange={(event) => {
-              setReviewerName(event.target.value);
-            }}
-            className="rounded-md border border-border bg-background px-2.5 py-1 text-xs"
-            placeholder="local-reviewer"
-          />
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>Reviewer identity is bound to your authenticated session.</span>
         </div>
       </div>
 

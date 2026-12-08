@@ -114,7 +114,6 @@ export function PolicyChangesPage() {
   const [documentFilter, setDocumentFilter] = useState<string>("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [reviewFilter, setReviewFilter] = useState<string>("all");
-  const [reviewerName, setReviewerName] = useState<string>("local-reviewer");
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState<boolean>(true);
   const [comparing, setComparing] = useState<boolean>(false);
@@ -235,7 +234,6 @@ export function PolicyChangesPage() {
           ? crypto.randomUUID()
           : `${finding.id}-${decision}-${String(Date.now())}`;
       const updated = await decideImpactFinding(finding.id, decision, {
-        reviewer: reviewerName.trim() || "local-reviewer",
         idempotencyKey,
         ...(finding.version !== undefined ? { expectedVersion: finding.version } : {}),
         ...(note ? { note } : {}),
@@ -249,7 +247,7 @@ export function PolicyChangesPage() {
           : null,
       );
       setStatusMessage(
-        `Impact finding marked as ${updated.reviewStatus} by ${updated.reviewedBy ?? "local-reviewer"}.`,
+        `Impact finding marked as ${updated.reviewStatus} by ${updated.reviewedBy ?? "authenticated reviewer"}.`,
       );
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to record impact decision");
@@ -321,20 +319,8 @@ export function PolicyChangesPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <label className="text-muted-foreground" htmlFor="impact-reviewer-input">
-            Reviewer:
-          </label>
-          <input
-            id="impact-reviewer-input"
-            type="text"
-            value={reviewerName}
-            onChange={(event) => {
-              setReviewerName(event.target.value);
-            }}
-            className="rounded-md border border-border bg-background px-2.5 py-1 text-xs"
-            placeholder="local-reviewer"
-          />
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span>Reviewer identity is bound to your authenticated session.</span>
         </div>
       </div>
 
@@ -957,15 +943,13 @@ export function PolicyChangesPage() {
                           className="px-2 py-1 text-xs"
                           disabled={contra.status === "confirmed"}
                           onClick={() => {
-                            void decideKnowledgeRelationship(
-                              contra.id,
-                              "confirmed",
-                              reviewerName.trim() || "local-reviewer",
-                            ).then((updated) => {
-                              setContradictions((prev) =>
-                                prev.map((item) => (item.id === updated.id ? updated : item)),
-                              );
-                            });
+                            void decideKnowledgeRelationship(contra.id, "confirmed").then(
+                              (updated) => {
+                                setContradictions((prev) =>
+                                  prev.map((item) => (item.id === updated.id ? updated : item)),
+                                );
+                              },
+                            );
                           }}
                         >
                           Confirm
@@ -975,15 +959,13 @@ export function PolicyChangesPage() {
                           className="px-2 py-1 text-xs"
                           disabled={contra.status === "rejected"}
                           onClick={() => {
-                            void decideKnowledgeRelationship(
-                              contra.id,
-                              "rejected",
-                              reviewerName.trim() || "local-reviewer",
-                            ).then((updated) => {
-                              setContradictions((prev) =>
-                                prev.map((item) => (item.id === updated.id ? updated : item)),
-                              );
-                            });
+                            void decideKnowledgeRelationship(contra.id, "rejected").then(
+                              (updated) => {
+                                setContradictions((prev) =>
+                                  prev.map((item) => (item.id === updated.id ? updated : item)),
+                                );
+                              },
+                            );
                           }}
                         >
                           Dismiss

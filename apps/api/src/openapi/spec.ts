@@ -682,6 +682,81 @@ export function buildOpenApiDocument(version: string) {
           responses: { "200": { description: "Embedding sync summary" } },
         },
       },
+      "/api/session/context": {
+        get: {
+          operationId: "getSessionContext",
+          summary:
+            "Get current authenticated user, active organization, memberships, and RBAC permissions",
+          tags: ["Authentication"],
+          responses: { "200": { description: "Session context payload" } },
+        },
+      },
+      "/api/integrations/connectors": {
+        get: {
+          operationId: "listAvailableConnectors",
+          summary: "List registered integration connector descriptors and capabilities",
+          tags: ["Integrations"],
+          responses: { "200": { description: "Available connectors catalog" } },
+        },
+      },
+      "/api/integrations/connections": {
+        get: {
+          operationId: "listIntegrationConnections",
+          summary:
+            "List organization-scoped integration connections without exposing secret payloads",
+          tags: ["Integrations"],
+          responses: { "200": { description: "Organization connections" } },
+        },
+        post: {
+          operationId: "createIntegrationConnection",
+          summary:
+            "Create an integration connection configuration in the authenticated organization",
+          tags: ["Integrations"],
+          responses: {
+            "201": { description: "Connection created" },
+            "400": { description: "Invalid configuration" },
+            "403": { description: "Insufficient permissions" },
+          },
+        },
+      },
+      "/api/integrations/connections/{id}": {
+        get: {
+          operationId: "getIntegrationConnection",
+          summary: "Retrieve connection metadata, recent sync runs, and recent sanitized events",
+          tags: ["Integrations"],
+          responses: {
+            "200": { description: "Connection detail" },
+            "404": { description: "Not found" },
+          },
+        },
+      },
+      "/api/integrations/connections/{id}/status": {
+        get: {
+          operationId: "getIntegrationConnectionStatus",
+          summary: "Retrieve synchronization status and recent error diagnostics for a connection",
+          tags: ["Integrations"],
+          responses: { "200": { description: "Connection sync health status" } },
+        },
+      },
+      "/api/integrations/connections/{id}/disconnect": {
+        post: {
+          operationId: "disconnectIntegrationConnection",
+          summary: "Disconnect integration, revoke encrypted credentials, and cancel pending syncs",
+          tags: ["Integrations"],
+          responses: { "200": { description: "Connection disconnected" } },
+        },
+      },
+      "/api/integrations/connections/{id}/sync": {
+        post: {
+          operationId: "triggerIntegrationSync",
+          summary: "Enqueue an authorized integration validation or sync job via pg-boss",
+          tags: ["Integrations"],
+          responses: {
+            "202": { description: "Sync run queued" },
+            "409": { description: "Concurrent sync or M1 pending" },
+          },
+        },
+      },
       "/api/openapi.json": {
         get: {
           operationId: "getOpenApiSpec",

@@ -8,6 +8,7 @@ import { DrizzleChangeAnalysisRepository } from "./db/change-repository.js";
 import { checkDatabaseHealth, createDatabaseClient } from "./db/client.js";
 import { DrizzleDocumentRepository } from "./db/document-repository.js";
 import { DrizzleExtractionRepository } from "./db/extraction-repository.js";
+import { DrizzleIntegrationRepository } from "./db/integration-repository.js";
 import { DrizzleKnowledgeRepository } from "./db/knowledge-repository.js";
 import { documents } from "./db/schema.js";
 import {
@@ -16,21 +17,24 @@ import {
   runWithTenantTransaction,
 } from "./db/tenant-context.js";
 import { PolicyChangeDetector } from "./impact/change-detector.js";
+import { CredentialVault } from "./integrations/credentials.js";
+import { GoogleDriveReadinessConnector } from "./integrations/descriptors/google-drive.js";
+import { ConnectorRegistry } from "./integrations/registry.js";
 import { PgBossChangeAnalysisQueue } from "./jobs/change-queue.js";
 import { PolicyChangeAnalysisWorker } from "./jobs/change-worker.js";
 import { PgBossExtractQueue } from "./jobs/extract-queue.js";
 import { DocumentExtractionWorker } from "./jobs/extract-worker.js";
+import { PgBossIntegrationQueue } from "./jobs/integration-queue.js";
+import { IntegrationWorker } from "./jobs/integration-worker.js";
 import { PgBossParseQueue } from "./jobs/parse-queue.js";
 import { DocumentParseWorker } from "./jobs/parse-worker.js";
 import { KnowledgeEmbeddingService } from "./knowledge/embedding-service.js";
-import {
-  createBetterAuthResolver,
-  createDatabaseTenantRunner,
-} from "./middleware/auth.js";
+import { createBetterAuthResolver, createDatabaseTenantRunner } from "./middleware/auth.js";
 import { HttpDoclingClient } from "./parsing/docling-client.js";
 import { ChangeAnalysisService } from "./services/change-service.js";
 import { DocumentService } from "./services/document-service.js";
 import { ExtractionService } from "./services/extraction-service.js";
+import { IntegrationService } from "./services/integration-service.js";
 import { KnowledgeService } from "./services/knowledge-service.js";
 import { LocalFilesystemStorage } from "./storage/local-storage.js";
 
@@ -103,6 +107,9 @@ async function bootstrap(): Promise<void> {
 
   const changeQueue = new PgBossChangeAnalysisQueue(boss);
   await changeQueue.ensureQueue();
+
+  const integrationQueue = new PgBossIntegrationQueue(boss);
+  await integrationQueue.ensureQueue();
 
   const geminiExtractor = new GeminiKnowledgeExtractor({
     mode: env.GEMINI_MODE,
@@ -203,6 +210,30 @@ async function bootstrap(): Promise<void> {
     maxUploadBytes: env.MAX_UPLOAD_BYTES,
   });
 
+  const integrationRepository = new DrizzleIntegrationRepository(db);
+  const credentialVault = new CredentialVault({
+    activeKeyId: env.INTEGRATION_ACTIVE_KEY_ID,
+    primaryKey: env.INTEGRATION_ENCRYPTION_KEY,
+    additionalKeysJson: env.INTEGRATION_ENCRYPTION_KEYS_JSON,
+  });
+  const connectorRegistry = new ConnectorRegistry();
+  connectorRegistry.register(new GoogleDriveReadinessConnector());
+
+  const integrationWorker = new IntegrationWorker({
+    repository: integrationRepository,
+    registry: connectorRegistry,
+    vault: credentialVault,
+    runInOrgScope: (organizationId, fn) => runWithTenantScope(rawAppDb, organizationId, fn),
+  });
+  await integrationWorker.registerWithBoss(boss);
+
+  const integrationService = new IntegrationService({
+    repository: integrationRepository,
+    registry: connectorRegistry,
+    vault: credentialVault,
+    queue: integrationQueue,
+  });
+
   const app = createApp({
     env,
     checkDatabase: () => checkDatabaseHealth(pool),
@@ -214,6 +245,7 @@ async function bootstrap(): Promise<void> {
     extractionService,
     changeService,
     knowledgeService,
+    integrationService,
   });
 
   const server = app.listen(env.PORT, () => {

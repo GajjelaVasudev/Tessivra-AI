@@ -425,8 +425,48 @@ interface ApiErrorBody {
 const rawApiBase: string = import.meta.env.VITE_API_BASE_URL ?? "";
 const API_BASE = rawApiBase.replace(/\/$/, "");
 
+let selectedOrgHeaderId: string | null = null;
+
+export function setActiveOrganizationHeader(organizationId: string | null): void {
+  selectedOrgHeaderId = organizationId;
+}
+
+function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  if (selectedOrgHeaderId && !headers.has("X-Organization-Id")) {
+    headers.set("X-Organization-Id", selectedOrgHeaderId);
+  }
+  return fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
+}
+
+export interface SessionContextPayload {
+  authenticated: boolean;
+  user: { id: string; email: string; name: string } | null;
+  activeOrganization: { id: string; name: string; slug: string; role: string } | null;
+  memberships: Array<{ organizationId: string; name: string; slug: string; role: string }>;
+  permissions: Record<string, string[]>;
+}
+
+export async function fetchSessionContext(signal?: AbortSignal): Promise<SessionContextPayload> {
+  const res = await apiFetch("/api/session/context", signal ? { signal } : undefined);
+  if (!res.ok) {
+    return {
+      authenticated: false,
+      user: null,
+      activeOrganization: null,
+      memberships: [],
+      permissions: {},
+    };
+  }
+  return (await res.json()) as SessionContextPayload;
+}
+
 export async function fetchApiHealth(signal?: AbortSignal): Promise<ApiHealthPayload> {
-  const res = await fetch(`${API_BASE}/api/health`, signal ? { signal } : undefined);
+  const res = await apiFetch("/api/health", signal ? { signal } : undefined);
   if (!res.ok) {
     throw new Error(`Backend API returned HTTP ${String(res.status)}`);
   }
@@ -434,7 +474,7 @@ export async function fetchApiHealth(signal?: AbortSignal): Promise<ApiHealthPay
 }
 
 export async function fetchDbHealth(signal?: AbortSignal): Promise<DbHealthPayload> {
-  const res = await fetch(`${API_BASE}/api/health/db`, signal ? { signal } : undefined);
+  const res = await apiFetch("/api/health/db", signal ? { signal } : undefined);
   const body = (await res.json()) as DbHealthPayload;
   if (!res.ok && body.status === "error") {
     throw new Error(body.error?.message ?? `Database check failed (HTTP ${String(res.status)})`);
@@ -443,7 +483,7 @@ export async function fetchDbHealth(signal?: AbortSignal): Promise<DbHealthPaylo
 }
 
 export async function listDocuments(signal?: AbortSignal): Promise<DocumentItem[]> {
-  const res = await fetch(`${API_BASE}/api/documents`, signal ? { signal } : undefined);
+  const res = await apiFetch("/api/documents", signal ? { signal } : undefined);
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
     throw new Error(
@@ -455,8 +495,8 @@ export async function listDocuments(signal?: AbortSignal): Promise<DocumentItem[
 }
 
 export async function getDocumentById(id: string, signal?: AbortSignal): Promise<DocumentDetail> {
-  const res = await fetch(
-    `${API_BASE}/api/documents/${encodeURIComponent(id)}`,
+  const res = await apiFetch(
+    `/api/documents/${encodeURIComponent(id)}`,
     signal ? { signal } : undefined,
   );
   if (!res.ok) {
@@ -470,7 +510,7 @@ export async function getDocumentById(id: string, signal?: AbortSignal): Promise
 }
 
 export async function reparseDocumentById(id: string): Promise<DocumentItem> {
-  const res = await fetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}/reparse`, {
+  const res = await apiFetch(`/api/documents/${encodeURIComponent(id)}/reparse`, {
     method: "POST",
   });
   if (!res.ok) {
@@ -484,7 +524,7 @@ export async function reparseDocumentById(id: string): Promise<DocumentItem> {
 }
 
 export async function deleteDocumentById(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/documents/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
   if (!res.ok) {
@@ -499,7 +539,7 @@ export async function triggerDocumentExtraction(
   id: string,
   force = false,
 ): Promise<{ skipped: boolean; run: ExtractionRunItem }> {
-  const res = await fetch(`${API_BASE}/api/documents/${encodeURIComponent(id)}/extract`, {
+  const res = await apiFetch(`/api/documents/${encodeURIComponent(id)}/extract`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ force }),
@@ -520,8 +560,8 @@ export async function fetchExtractionStatus(
   const params = new URLSearchParams();
   if (documentId) params.set("documentId", documentId);
   const query = params.toString();
-  const res = await fetch(
-    `${API_BASE}/api/extraction/status${query ? `?${query}` : ""}`,
+  const res = await apiFetch(
+    `/api/extraction/status${query ? `?${query}` : ""}`,
     signal ? { signal } : undefined,
   );
   if (!res.ok) {
@@ -550,8 +590,8 @@ export async function listClaims(
   if (filter?.category) params.set("category", filter.category);
   if (filter?.includeHistorical) params.set("includeHistorical", "true");
   const query = params.toString();
-  const res = await fetch(
-    `${API_BASE}/api/claims${query ? `?${query}` : ""}`,
+  const res = await apiFetch(
+    `/api/claims${query ? `?${query}` : ""}`,
     signal ? { signal } : undefined,
   );
   if (!res.ok) {
@@ -565,10 +605,10 @@ export async function listClaims(
 export async function decideClaimReview(
   claimId: string,
   decision: "approved" | "rejected",
-  input?: { note?: string; reviewer?: string },
+  input?: { note?: string },
 ): Promise<ClaimItem> {
   const endpoint = decision === "approved" ? "approve" : "reject";
-  const res = await fetch(`${API_BASE}/api/claims/${encodeURIComponent(claimId)}/${endpoint}`, {
+  const res = await apiFetch(`/api/claims/${encodeURIComponent(claimId)}/${endpoint}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input ?? {}),
@@ -588,17 +628,14 @@ export async function linkDocumentVersion(
   previousDocumentId: string,
   logicalTitle?: string,
 ): Promise<DocumentDetail> {
-  const res = await fetch(
-    `${API_BASE}/api/documents/${encodeURIComponent(documentId)}/versions/link`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        previousDocumentId,
-        ...(logicalTitle ? { logicalTitle } : {}),
-      }),
-    },
-  );
+  const res = await apiFetch(`/api/documents/${encodeURIComponent(documentId)}/versions/link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      previousDocumentId,
+      ...(logicalTitle ? { logicalTitle } : {}),
+    }),
+  });
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
     throw new Error(
@@ -614,7 +651,7 @@ export async function comparePolicyVersions(input: {
   newDocumentId: string;
   force?: boolean;
 }): Promise<{ skipped: boolean; analysis: ChangeAnalysisItem }> {
-  const res = await fetch(`${API_BASE}/api/changes/compare`, {
+  const res = await apiFetch("/api/changes/compare", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -629,7 +666,7 @@ export async function comparePolicyVersions(input: {
 }
 
 export async function listChangeAnalyses(signal?: AbortSignal): Promise<ChangeAnalysisItem[]> {
-  const res = await fetch(`${API_BASE}/api/changes`, signal ? { signal } : undefined);
+  const res = await apiFetch("/api/changes", signal ? { signal } : undefined);
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
     throw new Error(
@@ -645,8 +682,8 @@ export async function getChangeAnalysisById(
   analysisId: string,
   signal?: AbortSignal,
 ): Promise<ChangeAnalysisItem> {
-  const res = await fetch(
-    `${API_BASE}/api/changes/${encodeURIComponent(analysisId)}`,
+  const res = await apiFetch(
+    `/api/changes/${encodeURIComponent(analysisId)}`,
     signal ? { signal } : undefined,
   );
   if (!res.ok) {
@@ -662,7 +699,6 @@ export async function getChangeAnalysisById(
 
 export async function listImpactFindings(
   filter?: {
-    organizationId?: string;
     analysisId?: string;
     documentId?: string;
     impactCategory?: string;
@@ -674,7 +710,6 @@ export async function listImpactFindings(
   signal?: AbortSignal,
 ): Promise<{ items: ImpactFindingItem[]; total: number }> {
   const params = new URLSearchParams();
-  if (filter?.organizationId) params.set("organizationId", filter.organizationId);
   if (filter?.analysisId) params.set("analysisId", filter.analysisId);
   if (filter?.documentId) params.set("documentId", filter.documentId);
   if (filter?.impactCategory) params.set("impactCategory", filter.impactCategory);
@@ -683,8 +718,8 @@ export async function listImpactFindings(
   if (filter?.severity) params.set("severity", filter.severity);
   if (filter?.reviewStatus) params.set("reviewStatus", filter.reviewStatus);
   const qs = params.toString();
-  const res = await fetch(
-    `${API_BASE}/api/impact-findings${qs ? `?${qs}` : ""}`,
+  const res = await apiFetch(
+    `/api/impact-findings${qs ? `?${qs}` : ""}`,
     signal ? { signal } : undefined,
   );
   if (!res.ok) {
@@ -701,20 +736,16 @@ export async function decideImpactFinding(
   decision: "approved" | "rejected",
   input?: {
     note?: string;
-    reviewer?: string;
     idempotencyKey?: string;
     expectedVersion?: number;
   },
 ): Promise<ImpactFindingItem> {
   const endpoint = decision === "approved" ? "approve" : "reject";
-  const res = await fetch(
-    `${API_BASE}/api/impact-findings/${encodeURIComponent(findingId)}/${endpoint}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input ?? {}),
-    },
-  );
+  const res = await apiFetch(`/api/impact-findings/${encodeURIComponent(findingId)}/${endpoint}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input ?? {}),
+  });
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
     throw new Error(
@@ -795,8 +826,8 @@ export async function listKnowledgeEntities(
   if (filter?.entityType) params.set("entityType", filter.entityType);
   if (filter?.q) params.set("q", filter.q);
   const query = params.toString();
-  const res = await fetch(
-    `${API_BASE}/api/knowledge/entities${query ? `?${query}` : ""}`,
+  const res = await apiFetch(
+    `/api/knowledge/entities${query ? `?${query}` : ""}`,
     signal ? { signal } : undefined,
   );
   if (!res.ok) return [];
@@ -812,8 +843,8 @@ export async function listKnowledgeRelationships(
   if (filter?.relationType) params.set("relationType", filter.relationType);
   if (filter?.status) params.set("status", filter.status);
   const query = params.toString();
-  const res = await fetch(
-    `${API_BASE}/api/knowledge/relationships${query ? `?${query}` : ""}`,
+  const res = await apiFetch(
+    `/api/knowledge/relationships${query ? `?${query}` : ""}`,
     signal ? { signal } : undefined,
   );
   if (!res.ok) return [];
@@ -824,15 +855,14 @@ export async function listKnowledgeRelationships(
 export async function decideKnowledgeRelationship(
   relationshipId: string,
   decision: "confirmed" | "rejected",
-  reviewer?: string,
 ): Promise<KnowledgeRelationshipItem> {
   const endpoint = decision === "confirmed" ? "approve" : "reject";
-  const res = await fetch(
-    `${API_BASE}/api/knowledge/relationships/${encodeURIComponent(relationshipId)}/${endpoint}`,
+  const res = await apiFetch(
+    `/api/knowledge/relationships/${encodeURIComponent(relationshipId)}/${endpoint}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(reviewer ? { reviewer } : {}),
+      body: JSON.stringify({}),
     },
   );
   if (!res.ok) {
@@ -859,8 +889,8 @@ export async function searchKnowledge(
   if (filter.mode) params.set("mode", filter.mode);
   if (filter.entityId) params.set("entityId", filter.entityId);
   if (filter.includeHistorical) params.set("includeHistorical", "true");
-  const res = await fetch(
-    `${API_BASE}/api/knowledge/search?${params.toString()}`,
+  const res = await apiFetch(
+    `/api/knowledge/search?${params.toString()}`,
     signal ? { signal } : undefined,
   );
   if (!res.ok) {
@@ -873,6 +903,189 @@ export async function searchKnowledge(
   return body;
 }
 
+export interface ConnectorCatalogItem {
+  id: string;
+  displayName: string;
+  description: string;
+  authType: string;
+  supportedCapabilities: string[];
+  supportedResourceTypes: string[];
+  supportedMimeTypes: string[];
+  oauthScopeNotes?: {
+    recommendedMvpScopes: string[];
+    broadOrgScopes: string[];
+    verificationSummary: string;
+  };
+  implementedInRuntime: boolean;
+}
+
+export interface IntegrationConnectionItem {
+  id: string;
+  organizationId: string;
+  connectorType: string;
+  connectionName: string;
+  externalAccountId: string | null;
+  status: string;
+  grantedScopes: string[];
+  config: Record<string, unknown>;
+  lastSyncAt: string | null;
+  lastSyncAttemptAt: string | null;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  hasActiveCredential: boolean;
+  disconnectedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntegrationSyncRunItem {
+  id: string;
+  connectionId: string;
+  syncMode: string;
+  status: string;
+  triggerEventId: string | null;
+  itemsSeen: number;
+  itemsIngested: number;
+  itemsSkipped: number;
+  itemsFailed: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+}
+
+export interface IntegrationEventItem {
+  id: string;
+  connectionId: string;
+  connectorType: string;
+  externalEventId: string;
+  externalResourceId: string | null;
+  eventType: string;
+  sourceRevision: string | null;
+  sourceOccurredAt: string | null;
+  receivedAt: string;
+  status: string;
+  retryCount: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  processedAt: string | null;
+}
+
+export async function listConnectors(signal?: AbortSignal): Promise<ConnectorCatalogItem[]> {
+  const res = await apiFetch("/api/integrations/connectors", signal ? { signal } : undefined);
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to load connectors (HTTP ${String(res.status)})`,
+    );
+  }
+  const body = (await res.json()) as { items: ConnectorCatalogItem[] };
+  return body.items;
+}
+
+export async function listIntegrationConnections(
+  signal?: AbortSignal,
+): Promise<IntegrationConnectionItem[]> {
+  const res = await apiFetch("/api/integrations/connections", signal ? { signal } : undefined);
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to load connections (HTTP ${String(res.status)})`,
+    );
+  }
+  const body = (await res.json()) as { items: IntegrationConnectionItem[] };
+  return body.items;
+}
+
+export async function createIntegrationConnection(input: {
+  connectorType: string;
+  connectionName: string;
+  grantedScopes?: string[];
+  config?: Record<string, unknown>;
+}): Promise<IntegrationConnectionItem> {
+  const res = await apiFetch("/api/integrations/connections", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to create connection (HTTP ${String(res.status)})`,
+    );
+  }
+  const body = (await res.json()) as { connection: IntegrationConnectionItem };
+  return body.connection;
+}
+
+export async function getIntegrationConnectionStatus(
+  connectionId: string,
+  signal?: AbortSignal,
+): Promise<{
+  connection: IntegrationConnectionItem;
+  recentRuns: IntegrationSyncRunItem[];
+  recentErrors: IntegrationEventItem[];
+}> {
+  const res = await apiFetch(
+    `/api/integrations/connections/${encodeURIComponent(connectionId)}/status`,
+    signal ? { signal } : undefined,
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to load connection status (HTTP ${String(res.status)})`,
+    );
+  }
+  return (await res.json()) as {
+    connection: IntegrationConnectionItem;
+    recentRuns: IntegrationSyncRunItem[];
+    recentErrors: IntegrationEventItem[];
+  };
+}
+
+export async function triggerIntegrationSync(
+  connectionId: string,
+  mode = "validation",
+): Promise<{ run: IntegrationSyncRunItem }> {
+  const res = await apiFetch(
+    `/api/integrations/connections/${encodeURIComponent(connectionId)}/sync`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    },
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to trigger integration sync (HTTP ${String(res.status)})`,
+    );
+  }
+  return (await res.json()) as { run: IntegrationSyncRunItem };
+}
+
+export async function disconnectIntegrationConnection(
+  connectionId: string,
+): Promise<IntegrationConnectionItem> {
+  const res = await apiFetch(
+    `/api/integrations/connections/${encodeURIComponent(connectionId)}/disconnect`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    },
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(
+      errBody.error?.message ?? `Failed to disconnect integration (HTTP ${String(res.status)})`,
+    );
+  }
+  const body = (await res.json()) as { connection: IntegrationConnectionItem };
+  return body.connection;
+}
+
 export function uploadDocumentWithProgress(
   file: File,
   onProgress: (percent: number) => void,
@@ -880,6 +1093,10 @@ export function uploadDocumentWithProgress(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_BASE}/api/documents`);
+    xhr.withCredentials = true;
+    if (selectedOrgHeaderId) {
+      xhr.setRequestHeader("X-Organization-Id", selectedOrgHeaderId);
+    }
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) {

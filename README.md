@@ -13,23 +13,25 @@ Tessivra AI/
 │   │   ├── drizzle/         # Drizzle SQL migrations (enables pgvector extension)
 │   │   └── src/
 │   │       ├── ai/          # Google GenAI SDK extractor & configurable model pricing
+│   │       ├── auth/        # Better Auth instance, Drizzle adapter & RBAC permission model
 │   │       ├── config/      # Zod environment validation
-│   │       ├── db/          # PostgreSQL Pool, Drizzle client, repositories & migrator
+│   │       ├── db/          # PostgreSQL Pool, Drizzle client, RLS tenant proxy, repositories & migrator
 │   │       ├── extraction/  # Verbatim quote gate & Docling anchor grounding
 │   │       ├── impact/      # Policy version comparison & organizational impact detector
-│   │       ├── jobs/        # pg-boss parse, extraction & change-analysis queues/workers
+│   │       ├── integrations/# Reusable connector registry, AES-256-GCM vault, SSRF guard & inbox
+│   │       ├── jobs/        # pg-boss parse, extraction, change-analysis & integration queues/workers
 │   │       ├── knowledge/   # Entity resolution, temporal state, embeddings & contradiction detection
-│   │       ├── middleware/  # Centralized error handling & 404 handler
+│   │       ├── middleware/  # Session auth/RBAC middleware, error handling & 404 handler
 │   │       ├── openapi/     # OpenAPI 3.1 JSON descriptor
-│   │       ├── routes/      # /api/health, /api/documents, /api/claims, /api/changes, /api/knowledge
+│   │       ├── routes/      # /api/health, /api/auth, /api/session, /api/documents, /api/claims, /api/changes, /api/knowledge, /api/integrations
 │   │       ├── app.ts       # Express app factory
 │   │       └── server.ts    # HTTP bootstrap & graceful shutdown
 │   └── web/                 # React + Vite + TypeScript + Tailwind CSS + shadcn/ui
 │       └── src/
 │           ├── components/ui/
-│           ├── lib/         # API client & class utilities
-│           ├── pages/       # Documents & Claims Review pages
-│           └── App.tsx      # Navigation & health status view
+│           ├── lib/         # Better Auth React client, tenant-aware API client & utilities
+│           ├── pages/       # Documents, Claims Review, Policy Changes & Integrations pages
+│           └── App.tsx      # Auth gate, organization switcher, navigation & health status view
 ├── docs/                    # Architecture & technical research documentation
 ├── docker-compose.yml       # PostgreSQL 16 + pgvector service
 ├── .env.example             # Sample local environment variables
@@ -97,6 +99,8 @@ Tessivra AI/
 - **Backend API Base:** `http://localhost:4000`
 - **API Liveness Check:** `GET http://localhost:4000/api/health`
 - **Database & `pgvector` Check:** `GET http://localhost:4000/api/health/db`
+- **Authentication & Session Context:** `POST/GET /api/auth/*` (Better Auth email/password & organization plugin), `GET /api/session/context`
+- **Integrations API:** `GET /api/integrations/connectors`, `POST/GET /api/integrations/connections`, `GET /api/integrations/connections/:id`, `GET /api/integrations/connections/:id/status`, `POST /api/integrations/connections/:id/disconnect`, `POST /api/integrations/connections/:id/sync`
 - **Documents API:** `POST/GET /api/documents`, `GET /api/documents/logical`, `GET/DELETE /api/documents/:id`, `POST /api/documents/:id/versions/link`, `POST /api/documents/:id/reparse`, `POST /api/documents/:id/extract`, `GET /api/documents/:id/extraction`
 - **Claims & Review API:** `GET /api/claims`, `GET /api/claims/rejected`, `GET /api/claims/:id`, `GET /api/claims/:id/evidence`, `POST /api/claims/:id/approve`, `POST /api/claims/:id/reject`
 - **Policy Change & Impact API:** `POST /api/changes/compare`, `GET /api/changes`, `GET /api/changes/:analysisId`, `GET /api/changes/:analysisId/findings`, `GET /api/impact-findings`, `POST /api/impact-findings/:findingId/approve`, `POST /api/impact-findings/:findingId/reject`, `GET /api/impact-findings/:findingId/decisions`
@@ -154,12 +158,17 @@ Verified across the 4 Consumer Protection PDFs after Tasks 05.4.5–05.4.6 fixes
 | **E-Commerce Rules, 2020**           |  `#9`   |          `70` (`3` / `8`)          |    `9 / 8 / 0` (`17` total)     | `2020-07-23` effective date; `8` Hindi pages skipped cleanly                                                                                   |
 | **Consumer Protection Act, 2019**    |  `#9`   |        `443` (`32` / `38`)         |    `46 / 0 / 0` (`46` total)    | `0` failed sections (`CHAPTER I` p. 7 recovered `14` claims incl. `"service"` & `"consumer"`); s. 101 `18/18` attributed to Central Government |
 
-### Known Limitations
+### Known Limitations & Security Boundaries
 
-- Authentication, RBAC, and tenant isolation (`Better Auth` + strict session-enforced `org_id` + PostgreSQL RLS) are deferred to a later milestone; `organizationId` currently defaults to `"default"` with provisional query-parameter filtering and caller-supplied reviewer labels.
+- **M0 Integration Scope Boundary:** Google Drive is registered as a readiness connector (`drive.file` vs `drive.readonly` OAuth scopes, Shared Drives, export preferences, watch callback SSRF validation); live Google OAuth token exchange, Drive API `Changes.list` polling, webhook verification endpoints, GitHub, Slack, and MCP servers belong to **M1+**. Attempting a live sync without active M1 adapter support fails explicitly (`not_implemented` / explicit error status) without fake data.
+- **Credential Key Management in Local/Single-Node Mode:** Integration tokens are encrypted with `AES-256-GCM` (`tessivra-enc:v1:...`) using keys from `INTEGRATION_ENCRYPTION_KEY` and `INTEGRATION_ENCRYPTION_KEYS_JSON` (never returned in API responses or logs). Production multi-region deployments should back key storage with a managed KMS envelope (GCP Cloud KMS / AWS KMS).
+- **Google Drive OAuth Scope Trade-offs:** MVP defaults to non-restricted `drive.file` (user/admin selects specific files/folders); broad `drive.readonly` is restricted by Google and requires OAuth app verification and CASA security assessment prior to general rollout.
+- **Legacy `"default"` Development Data Policy:** Pre-M0 seeded/evaluated rows (`4` documents and `34` `logical_documents`) remain preserved under `organization_id = 'default'` for audit continuity and historical DB tests; production tenants operate strictly under Better Auth `organization.id` scopes with zero cross-tenant visibility.
 - Automatic document rewriting and automatic cross-instrument claim replacement are intentionally out of scope: amendments are preserved alongside existing claims for human review.
 - Bilingual Gazette PDFs whose parsed sections contain only Devanagari/non-Latin script on early pages are safely skipped as `skipped_unsupported_language` without wasting Gemini requests (`8` sections in Dark Patterns Guidelines, `8` in E-Commerce Rules 2020, `1` in Amendment Rules 2021).
 - Strict substring grounding continues to quarantine model candidates that paraphrase or splice non-contiguous source sentences into `rejected_claim_candidates` (e.g., `3` in Dark Patterns, `8` in E-Commerce Rules 2020, `38` in CP Act 2019), trading recall on paraphrased spans for zero hallucinated citations in active claims.
+
+See [M0 Integration Foundation & Security Architecture](./docs/m0-integration-foundation.md) for detailed Better Auth/RBAC design, PostgreSQL RLS operational setup (`tessivra_app` & `DATABASE_APP_URL`), key rotation, and ADRs.
 
 ---
 
@@ -171,11 +180,13 @@ Verified across the 4 Consumer Protection PDFs after Tasks 05.4.5–05.4.6 fixes
 4. **Human Impact Review, Concurrency & Append-Only Audit History:** Findings enter `proposed` status in **Policy Changes & Impact Review** (filterable by document, category, classification, directness, severity, and review status) with side-by-side previous policy, revised policy, and affected document evidence. Explicit `POST /api/impact-findings/:findingId/approve` / `reject` actions execute inside PostgreSQL `FOR UPDATE` transactions with optimistic concurrency (`expectedVersion`), duplicate-submission protection (`idempotencyKey`), invalid-transition checks (`409 CONFLICT`), finding lineage versioning (`findingVersion` / `previousFindingId`) across subsequent policy revisions, and append-only `impact_review_decisions` preserving evidence snapshots, actions, comments, timestamps, and reviewer identity.
 5. **Organizational Knowledge Engine, Temporal History & Hybrid Search:** Canonical entities (`knowledge_entities`, `knowledge_entity_aliases`) and evidence-backed relationships (`knowledge_relationships`) track governance, team/process impacts, supersession chains (`superseded` historical claims preserved cleanly with `superseded_at` / `superseded_by_claim_id`), and active cross-document contradictions (with disjoint-jurisdiction, scope, exception, and effective-window false-positive guards; always `proposed` for human confirmation). Hybrid retrieval (`GET /api/knowledge/search`) combines PostgreSQL `tsvector` GIN full-text search and `pgvector` `halfvec(1536)` HNSW similarity, filtering by organization, resolved entity, and temporal validity while excluding rejected and superseded claims unless explicitly requested.
 
-### Database Migrations (`0000`–`0009`)
+### Database Migrations (`0000`–`0011`)
 
 - `0000`–`0007`: `pgvector`, `documents`, `logical_documents`, `parse_attempts`, `document_sections`, `extraction_runs`, `claims`, `claim_evidence`, `claim_review_decisions`, `ai_usage_records`, `change_analyses`, `claim_changes`, `impact_findings`, `impact_review_decisions`, `extraction_section_outcomes`, `rejected_claim_candidates`.
 - `0008`: Sprint 1 `knowledge_entities`, `knowledge_entity_aliases`, `knowledge_relationships`, claim temporal & `halfvec(1536)` HNSW + `tsvector` GIN search columns.
 - `0009`: Sprint 2 `organization_id`, `impact_category`, `relationship_type`, `relationship_explanation`, rule summaries, `confidence_rationale`, `confidence_factors`, independent `severity` & `severity_rationale`, `finding_version`, `previous_finding_id`, optimistic lock `version`, and review audit `action`, `finding_version`, `evidence_snapshot`, and partial unique `(finding_id, idempotency_key)` protection.
+- `0010`: M0 Better Auth (`user`, `session`, `account`, `verification`, `organization`, `member`, `invitation`), `logical_documents.organization_id`, tenant-scoped `documents_org_content_hash_uq`, dropped `'default'` SQL column defaults, non-superuser `tessivra_app` role (`NOSUPERUSER NOBYPASSRLS`), and `ENABLE`/`FORCE ROW LEVEL SECURITY` across all 18 domain tables.
+- `0011`: M0 integration control plane (`integration_connections`, `integration_credentials`, `integration_sync_runs`, `integration_checkpoints`, `integration_events`, `external_resource_mappings`) with composite `(organization_id, connection_id)` foreign keys, active concurrent-sync partial unique index, `(connection_id, external_event_id)` deduplication, `tessivra_app` grants, and `ENABLE`/`FORCE ROW LEVEL SECURITY`.
 
 ### End-to-End Demonstration: 7-Day to 14-Day Refund Policy Change
 

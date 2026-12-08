@@ -8,9 +8,179 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mockBaseFetch(docs: Array<Record<string, unknown>> = []) {
+function mockBaseFetch(
+  docs: Array<Record<string, unknown>> = [],
+  options?: { authenticated?: boolean },
+) {
+  const isAuthenticated = options?.authenticated ?? true;
+  let connections: Array<Record<string, unknown>> = [];
+  let syncRuns: Array<Record<string, unknown>> = [];
+
   return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+    if (url.endsWith("/api/session/context")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            isAuthenticated
+              ? {
+                  authenticated: true,
+                  user: {
+                    id: "u-test",
+                    email: "reviewer@tessivra.local",
+                    name: "Test Reviewer",
+                  },
+                  activeOrganization: {
+                    id: "org-test",
+                    name: "Acme Org",
+                    slug: "acme-org",
+                    role: "owner",
+                  },
+                  memberships: [
+                    {
+                      organizationId: "org-test",
+                      name: "Acme Org",
+                      slug: "acme-org",
+                      role: "owner",
+                    },
+                  ],
+                  permissions: {
+                    document: ["read", "write", "delete"],
+                    claim: ["read", "review"],
+                    change: ["read", "analyze", "review"],
+                    knowledge: ["read", "write", "review"],
+                    integration: ["read", "manage", "sync"],
+                  },
+                }
+              : {
+                  authenticated: false,
+                  user: null,
+                  activeOrganization: null,
+                  memberships: [],
+                  permissions: {},
+                },
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.endsWith("/api/integrations/connectors")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "google_drive",
+                displayName: "Google Drive",
+                description: "Google Drive policy sync readiness adapter",
+                authType: "oauth2",
+                supportedCapabilities: ["validate", "initial_sync", "incremental_sync"],
+                supportedResourceTypes: ["google_doc"],
+                supportedMimeTypes: ["application/vnd.google-apps.document"],
+                oauthScopeNotes: {
+                  recommendedMvpScopes: ["https://www.googleapis.com/auth/drive.file"],
+                  broadOrgScopes: ["https://www.googleapis.com/auth/drive.readonly"],
+                  verificationSummary: "MVP uses non-restricted drive.file scope.",
+                },
+                implementedInRuntime: false,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.endsWith("/api/integrations/connections") && (!init?.method || init.method === "GET")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ items: connections }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (url.endsWith("/api/integrations/connections") && init?.method === "POST") {
+      const created = {
+        id: "conn-1",
+        organizationId: "org-test",
+        connectorType: "google_drive",
+        connectionName: "Corporate Policy Drive",
+        externalAccountId: null,
+        status: "pending",
+        grantedScopes: ["https://www.googleapis.com/auth/drive.file"],
+        config: { oauthScopeProfile: "drive.file", includeSharedDrives: true },
+        lastSyncAt: null,
+        lastSyncAttemptAt: null,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        hasActiveCredential: false,
+        disconnectedAt: null,
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      };
+      connections = [created];
+      return Promise.resolve(
+        new Response(JSON.stringify({ connection: created }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (url.includes("/api/integrations/connections/conn-1/sync") && init?.method === "POST") {
+      const run = {
+        id: "sync-run-1",
+        connectionId: "conn-1",
+        syncMode: "validation",
+        status: "succeeded",
+        triggerEventId: null,
+        itemsSeen: 0,
+        itemsIngested: 0,
+        itemsSkipped: 0,
+        itemsFailed: 0,
+        errorCode: null,
+        errorMessage: null,
+        startedAt: "2026-12-08T00:00:01.000Z",
+        completedAt: "2026-12-08T00:00:02.000Z",
+        createdAt: "2026-12-08T00:00:01.000Z",
+      };
+      syncRuns = [run];
+      return Promise.resolve(
+        new Response(JSON.stringify({ run }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (
+      url.includes("/api/integrations/connections/conn-1/disconnect") &&
+      init?.method === "POST"
+    ) {
+      connections = connections.map((c) => ({ ...c, status: "disconnected" }));
+      return Promise.resolve(
+        new Response(JSON.stringify({ connection: connections[0] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    if (url.includes("/api/integrations/connections/conn-1/status")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            connection: connections[0],
+            recentRuns: syncRuns,
+            recentErrors: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
 
     if (url.endsWith("/api/health")) {
       return Promise.resolve(
@@ -802,7 +972,7 @@ describe("App navigation, health status, and documents page", () => {
     mockBaseFetch([]);
     render(<App />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Claims Review/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Claims Review/i }));
 
     expect(
       await screen.findByText("Customers may request refunds within 7 days."),
@@ -832,7 +1002,7 @@ describe("App navigation, health status, and documents page", () => {
     mockBaseFetch([]);
     render(<App />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Policy Changes/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Policy Changes/i }));
 
     expect(
       await screen.findByText(
@@ -875,5 +1045,36 @@ describe("App navigation, health status, and documents page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Confirm$/i }));
     expect(await screen.findByText("Verified")).toBeInTheDocument();
+  });
+
+  it("renders Better Auth sign-in gate when unauthenticated and keeps System Health reachable", async () => {
+    mockBaseFetch([], { authenticated: false });
+    render(<App />);
+
+    expect(await screen.findByText(/Sign in to Tessivra AI/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Integrations/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /System Health/i }));
+    expect(await screen.findByText("tessivra-api")).toBeInTheDocument();
+  });
+
+  it("displays Integrations tab, Google Drive readiness configuration, sync validation, and disconnect action", async () => {
+    mockBaseFetch([]);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Integrations/i }));
+
+    expect(await screen.findByText("Google Drive")).toBeInTheDocument();
+    expect(screen.getByText(/MVP uses non-restricted drive\.file scope/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Google Drive Configuration/i }));
+    expect(await screen.findByText(/Ready for M1 OAuth & sync activation/i)).toBeInTheDocument();
+    expect(await screen.findByText("Corporate Policy Drive")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Validate$/i }));
+    expect(await screen.findByText(/Validation sync job/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Disconnect$/i }));
+    expect(await screen.findByText(/Disconnected "Corporate Policy Drive"/i)).toBeInTheDocument();
   });
 });

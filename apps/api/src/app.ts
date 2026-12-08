@@ -16,10 +16,12 @@ import { createChangesRouter, createImpactFindingsRouter } from "./routes/change
 import { createClaimsRouter, createExtractionStatusRouter } from "./routes/claims.js";
 import { createDocumentsRouter } from "./routes/documents.js";
 import { createHealthRouter } from "./routes/health.js";
+import { createIntegrationsRouter } from "./routes/integrations.js";
 import { createKnowledgeRouter } from "./routes/knowledge.js";
 import type { ChangeAnalysisService } from "./services/change-service.js";
 import type { DocumentService } from "./services/document-service.js";
 import type { ExtractionService } from "./services/extraction-service.js";
+import type { IntegrationService } from "./services/integration-service.js";
 import type { KnowledgeService } from "./services/knowledge-service.js";
 
 export const APP_VERSION = "0.1.0";
@@ -35,6 +37,7 @@ export interface CreateAppDependencies {
   extractionService?: ExtractionService;
   changeService?: ChangeAnalysisService;
   knowledgeService?: KnowledgeService;
+  integrationService?: IntegrationService;
 }
 
 export function createApp({
@@ -48,6 +51,7 @@ export function createApp({
   extractionService,
   changeService,
   knowledgeService,
+  integrationService,
 }: CreateAppDependencies): Express {
   const app = express();
 
@@ -151,6 +155,17 @@ export function createApp({
       authGate,
       createKnowledgeRouter({
         knowledgeService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
+  }
+
+  if (integrationService) {
+    app.use(
+      "/api/integrations",
+      authGate,
+      createIntegrationsRouter({
+        integrationService,
         ...(tenantRunner ? { tenantRunner } : {}),
       }),
     );
