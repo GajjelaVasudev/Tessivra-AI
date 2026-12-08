@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne } from "drizzle-orm";
 import { redactSecretText } from "../integrations/credentials.js";
 import type {
   ExternalResourceSyncState,
@@ -17,12 +17,14 @@ import {
   integrationConnections,
   integrationCredentials,
   integrationEvents,
+  integrationOauthStates,
   integrationSyncRuns,
   type ExternalResourceMappingRow,
   type IntegrationCheckpointRow,
   type IntegrationConnectionRow,
   type IntegrationCredentialRow,
   type IntegrationEventRow,
+  type IntegrationOauthStateRow,
   type IntegrationSyncRunRow,
 } from "./integration-schema.js";
 
@@ -65,6 +67,20 @@ export interface IntegrationRepository {
   createConnection(input: CreateConnectionInput): Promise<IntegrationConnectionRow>;
   findConnectionById(id: string, organizationId?: string): Promise<IntegrationConnectionRow | null>;
   listConnections(organizationId: string): Promise<IntegrationConnectionRow[]>;
+  updateConnectionConfig(input: {
+    id: string;
+    organizationId: string;
+    configJson: Record<string, unknown>;
+  }): Promise<IntegrationConnectionRow | null>;
+  updateConnectionAccount(input: {
+    id: string;
+    organizationId: string;
+    externalAccountId: string | null;
+    grantedScopes: string[];
+    status: IntegrationConnectionStatus;
+    connectionName?: string;
+    configJson?: Record<string, unknown>;
+  }): Promise<IntegrationConnectionRow | null>;
   updateConnectionHealth(input: {
     id: string;
     organizationId: string;
@@ -78,6 +94,26 @@ export interface IntegrationRepository {
     id: string,
     organizationId: string,
   ): Promise<IntegrationConnectionRow | null>;
+
+  createOAuthState(input: {
+    id: string;
+    organizationId: string;
+    userId: string;
+    connectorType: string;
+    connectionId?: string | null;
+    stateHash: string;
+    encryptedPkceVerifier: string;
+    oauthScopeProfile: "drive.file" | "drive.readonly";
+    requestedScopes: string[];
+    connectionName: string;
+    redirectUri: string;
+    expiresAt: Date;
+  }): Promise<IntegrationOauthStateRow>;
+  consumeOAuthState(input: {
+    stateHash: string;
+    organizationId: string;
+    userId: string;
+  }): Promise<IntegrationOauthStateRow | null>;
 
   upsertActiveCredential(input: UpsertCredentialInput): Promise<IntegrationCredentialRow>;
   getActiveCredential(
@@ -140,6 +176,8 @@ export interface IntegrationRepository {
     connectionId: string,
     organizationId: string,
   ): Promise<IntegrationCheckpointRow[]>;
+  deleteCheckpoint(connectionId: string, scopeKey: string, organizationId: string): Promise<void>;
+  listExpiringWatchCheckpoints(beforeDate: Date): Promise<IntegrationCheckpointRow[]>;
 
   ingestEvent(input: IngestEventInput): Promise<{
     event: IntegrationEventRow;
@@ -250,6 +288,127 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
         .where(eq(integrationConnections.organizationId, organizationId))
         .orderBy(desc(integrationConnections.updatedAt)),
     );
+  }
+
+  async updateConnectionConfig(input: {
+    id: string;
+    organizationId: string;
+    configJson: Record<string, unknown>;
+  }): Promise<IntegrationConnectionRow | null> {
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .update(integrationConnections)
+        .set({
+          configJson: input.configJson,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(integrationConnections.id, input.id),
+            eq(integrationConnections.organizationId, input.organizationId),
+          ),
+        )
+        .returning();
+      return rows[0] ?? null;
+    });
+  }
+
+  async updateConnectionAccount(input: {
+    id: string;
+    organizationId: string;
+    externalAccountId: string | null;
+    grantedScopes: string[];
+    status: IntegrationConnectionStatus;
+    connectionName?: string;
+    configJson?: Record<string, unknown>;
+  }): Promise<IntegrationConnectionRow | null> {
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .update(integrationConnections)
+        .set({
+          externalAccountId: input.externalAccountId,
+          grantedScopes: input.grantedScopes,
+          status: input.status,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          disconnectedAt: null,
+          ...(input.connectionName ? { connectionName: input.connectionName } : {}),
+          ...(input.configJson ? { configJson: input.configJson } : {}),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(integrationConnections.id, input.id),
+            eq(integrationConnections.organizationId, input.organizationId),
+          ),
+        )
+        .returning();
+      return rows[0] ?? null;
+    });
+  }
+
+  async createOAuthState(input: {
+    id: string;
+    organizationId: string;
+    userId: string;
+    connectorType: string;
+    connectionId?: string | null;
+    stateHash: string;
+    encryptedPkceVerifier: string;
+    oauthScopeProfile: "drive.file" | "drive.readonly";
+    requestedScopes: string[];
+    connectionName: string;
+    redirectUri: string;
+    expiresAt: Date;
+  }): Promise<IntegrationOauthStateRow> {
+    return this.db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(integrationOauthStates)
+        .values({
+          id: input.id,
+          organizationId: input.organizationId,
+          userId: input.userId,
+          connectorType: input.connectorType,
+          connectionId: input.connectionId ?? null,
+          stateHash: input.stateHash,
+          encryptedPkceVerifier: input.encryptedPkceVerifier,
+          oauthScopeProfile: input.oauthScopeProfile,
+          requestedScopes: input.requestedScopes,
+          connectionName: input.connectionName,
+          redirectUri: input.redirectUri,
+          expiresAt: input.expiresAt,
+        })
+        .returning();
+      const row = inserted[0];
+      if (!row) {
+        throw new Error("Failed to persist integration OAuth state");
+      }
+      return row;
+    });
+  }
+
+  async consumeOAuthState(input: {
+    stateHash: string;
+    organizationId: string;
+    userId: string;
+  }): Promise<IntegrationOauthStateRow | null> {
+    return this.db.transaction(async (tx) => {
+      const now = new Date();
+      const rows = await tx
+        .update(integrationOauthStates)
+        .set({ consumedAt: now })
+        .where(
+          and(
+            eq(integrationOauthStates.stateHash, input.stateHash),
+            eq(integrationOauthStates.organizationId, input.organizationId),
+            eq(integrationOauthStates.userId, input.userId),
+            isNull(integrationOauthStates.consumedAt),
+            gt(integrationOauthStates.expiresAt, now),
+          ),
+        )
+        .returning();
+      return rows[0] ?? null;
+    });
   }
 
   async updateConnectionHealth(input: {
@@ -742,6 +901,39 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
         ),
       )
       .orderBy(desc(integrationCheckpoints.updatedAt));
+  }
+
+  async deleteCheckpoint(
+    connectionId: string,
+    scopeKey: string,
+    organizationId: string,
+  ): Promise<void> {
+    await this.db.transaction((tx) =>
+      tx
+        .delete(integrationCheckpoints)
+        .where(
+          and(
+            eq(integrationCheckpoints.connectionId, connectionId),
+            eq(integrationCheckpoints.scopeKey, scopeKey),
+            eq(integrationCheckpoints.organizationId, organizationId),
+          ),
+        ),
+    );
+  }
+
+  async listExpiringWatchCheckpoints(beforeDate: Date): Promise<IntegrationCheckpointRow[]> {
+    return this.db.transaction((tx) =>
+      tx
+        .select()
+        .from(integrationCheckpoints)
+        .where(
+          and(
+            eq(integrationCheckpoints.checkpointType, "channel_watch"),
+            isNotNull(integrationCheckpoints.channelExpiresAt),
+            lt(integrationCheckpoints.channelExpiresAt, beforeDate),
+          ),
+        ),
+    );
   }
 
   async ingestEvent(input: IngestEventInput): Promise<{

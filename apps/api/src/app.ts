@@ -16,7 +16,7 @@ import { createChangesRouter, createImpactFindingsRouter } from "./routes/change
 import { createClaimsRouter, createExtractionStatusRouter } from "./routes/claims.js";
 import { createDocumentsRouter } from "./routes/documents.js";
 import { createHealthRouter } from "./routes/health.js";
-import { createIntegrationsRouter } from "./routes/integrations.js";
+import { createGoogleDriveWebhookRouter, createIntegrationsRouter } from "./routes/integrations.js";
 import { createKnowledgeRouter } from "./routes/knowledge.js";
 import type { ChangeAnalysisService } from "./services/change-service.js";
 import type { DocumentService } from "./services/document-service.js";
@@ -161,12 +161,18 @@ export function createApp({
   }
 
   if (integrationService) {
+    // Public Drive push-notification ping receiver verified cryptographically by channelId + token hash
+    app.use(
+      "/api/integrations/google-drive/webhook",
+      createGoogleDriveWebhookRouter({ integrationService }),
+    );
     app.use(
       "/api/integrations",
       authGate,
       createIntegrationsRouter({
         integrationService,
         ...(tenantRunner ? { tenantRunner } : {}),
+        corsOrigin: env.CORS_ORIGIN,
       }),
     );
   }

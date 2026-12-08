@@ -13,6 +13,7 @@ import {
   type ConnectorExecutionContext,
   type DecryptedCredentialPayload,
   type NormalizedExternalResource,
+  type SyncCheckpointPayload,
 } from "../integrations/types.js";
 import { AppError } from "../middleware/error-handler.js";
 import {
@@ -156,6 +157,50 @@ export class IntegrationWorker {
           connectorType: connection.connectorType,
           config: connection.configJson,
           ...(decryptedCredentials ? { credentials: decryptedCredentials } : {}),
+          onCredentialsRefreshed: async (nextCredentials) => {
+            const envelope = this.vault.encrypt(nextCredentials, {
+              organizationId: payload.organizationId,
+              connectionId: connection.id,
+              authType: connector.descriptor.authType,
+            });
+            await this.repository.upsertActiveCredential({
+              organizationId: payload.organizationId,
+              connectionId: connection.id,
+              authType: connector.descriptor.authType,
+              encryptedPayload: envelope.encryptedPayload,
+              encryptionKeyId: envelope.encryptionKeyId,
+              encryptionVersion: envelope.encryptionVersion,
+              tokenExpiresAt: nextCredentials.expiresAt
+                ? new Date(nextCredentials.expiresAt)
+                : null,
+            });
+          },
+          onCredentialsRevoked: async (reason) => {
+            await this.repository.revokeCredentials(connection.id, payload.organizationId);
+            await this.repository.updateConnectionHealth({
+              id: connection.id,
+              organizationId: payload.organizationId,
+              status: "revoked",
+              errorCode: "GOOGLE_OAUTH_REVOKED",
+              errorMessage: reason,
+            });
+          },
+          onResource: async (resource) =>
+            this.syncExternalResource(payload.organizationId, connection.id, resource),
+          onCheckpoint: async (cp: SyncCheckpointPayload) => {
+            await this.repository.upsertCheckpoint({
+              organizationId: payload.organizationId,
+              connectionId: connection.id,
+              scopeKey: cp.scopeKey,
+              checkpointType: cp.checkpointType,
+              cursorState: cp.cursorState,
+              channelId: cp.channelId ?? null,
+              resourceId: cp.resourceId ?? null,
+              webhookTokenHash: cp.webhookTokenHash ?? null,
+              channelExpiresAt: cp.channelExpiresAt ?? null,
+              lastSyncedAt: new Date(),
+            });
+          },
         };
 
         if (payload.jobType === "connection_validation") {
@@ -249,8 +294,22 @@ export class IntegrationWorker {
             itemsIngested: result.itemsIngested,
             itemsSkipped: result.itemsSkipped,
             itemsFailed: result.itemsFailed,
+            errorCode:
+              status === "partial_failure"
+                ? "PARTIAL_SYNC_FAILURE"
+                : status === "failed"
+                  ? "SYNC_FAILED"
+                  : null,
+            errorMessage: result.warnings[0] ?? null,
+          });
+          await this.repository.updateConnectionHealth({
+            id: connection.id,
+            organizationId: payload.organizationId,
+            status: status === "failed" ? "error" : "active",
             errorCode: status === "partial_failure" ? "PARTIAL_SYNC_FAILURE" : null,
             errorMessage: result.warnings[0] ?? null,
+            lastSyncAttemptAt: new Date(),
+            ...(status !== "failed" ? { lastSyncAt: new Date() } : {}),
           });
           return;
         }
@@ -481,14 +540,14 @@ export class IntegrationWorker {
     organizationId: string,
     connectionId: string,
     resource: NormalizedExternalResource,
-  ): Promise<{ skippedUnchanged: boolean }> {
+  ): Promise<{ skippedUnchanged: boolean; excluded?: boolean }> {
     const existing = await this.repository.findResourceMapping(
       connectionId,
       resource.externalResourceId,
       organizationId,
     );
 
-    if (resource.deleted || resource.accessLost) {
+    if (resource.deleted || resource.accessLost || resource.excluded) {
       await this.repository.upsertResourceMapping({
         organizationId,
         connectionId,
@@ -496,11 +555,11 @@ export class IntegrationWorker {
         externalResourceType: resource.externalResourceType,
         externalRevision: resource.externalRevision,
         sourceModifiedAt: resource.sourceModifiedAt,
-        syncState: resource.deleted ? "deleted" : "access_lost",
-        aclSnapshot: resource.accessLost ? [] : resource.aclPrincipals,
+        syncState: resource.deleted ? "deleted" : resource.accessLost ? "access_lost" : "excluded",
+        aclSnapshot: resource.accessLost || resource.excluded ? [] : resource.aclPrincipals,
         metadataJson: resource.metadata,
       });
-      return { skippedUnchanged: false };
+      return { skippedUnchanged: Boolean(resource.excluded), excluded: Boolean(resource.excluded) };
     }
 
     let documentId = existing?.documentId ?? null;
@@ -509,13 +568,10 @@ export class IntegrationWorker {
 
     if (this.onIngestResource && resource.contentBytes) {
       const contentHash = crypto.createHash("sha256").update(resource.contentBytes).digest("hex");
-      const unchangedRevision =
-        existing?.externalRevision &&
-        resource.externalRevision &&
-        existing.externalRevision === resource.externalRevision &&
-        existing.metadataJson.lastContentHash === contentHash;
+      const unchangedContent =
+        existing?.syncState === "active" && existing.metadataJson.lastContentHash === contentHash;
 
-      if (unchangedRevision) {
+      if (unchangedContent) {
         skippedUnchanged = true;
       } else {
         const ingested = await this.onIngestResource({

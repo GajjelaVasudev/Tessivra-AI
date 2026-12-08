@@ -1,4 +1,5 @@
-import { eq } from "drizzle-orm";
+import crypto from "node:crypto";
+import { and, eq, isNotNull, lt } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { GeminiKnowledgeExtractor } from "./ai/gemini-extractor.js";
 import { createApp } from "./app.js";
@@ -10,7 +11,7 @@ import { DrizzleDocumentRepository } from "./db/document-repository.js";
 import { DrizzleExtractionRepository } from "./db/extraction-repository.js";
 import { DrizzleIntegrationRepository } from "./db/integration-repository.js";
 import { DrizzleKnowledgeRepository } from "./db/knowledge-repository.js";
-import { documents } from "./db/schema.js";
+import { documents, integrationCheckpoints } from "./db/schema.js";
 import {
   createTenantAwareDatabaseProxy,
   runWithTenantScope,
@@ -18,8 +19,12 @@ import {
 } from "./db/tenant-context.js";
 import { PolicyChangeDetector } from "./impact/change-detector.js";
 import { CredentialVault } from "./integrations/credentials.js";
-import { GoogleDriveReadinessConnector } from "./integrations/descriptors/google-drive.js";
+import { NormalizedEventInboxService } from "./integrations/event-inbox.js";
+import { DriveV3GoogleClient } from "./integrations/google-drive/client.js";
+import { GoogleDriveConnector } from "./integrations/google-drive/connector.js";
+import { GoogleOAuthService } from "./integrations/google-drive/oauth.js";
 import { ConnectorRegistry } from "./integrations/registry.js";
+import { createIntegrationResourceIngestor } from "./integrations/resource-ingestor.js";
 import { PgBossChangeAnalysisQueue } from "./jobs/change-queue.js";
 import { PolicyChangeAnalysisWorker } from "./jobs/change-worker.js";
 import { PgBossExtractQueue } from "./jobs/extract-queue.js";
@@ -136,16 +141,35 @@ async function bootstrap(): Promise<void> {
     extractor: geminiExtractor,
     runInOrgScope: resolveWorkerOrgScope,
     onExtractionPublished: async ({ documentId, runId }) => {
-      const docRows = await systemDb
-        .select({ organizationId: documents.organizationId })
-        .from(documents)
-        .where(eq(documents.id, documentId))
-        .limit(1);
-      const orgId = docRows[0]?.organizationId;
-      if (!orgId) return;
-      return runWithTenantTransaction(rawAppDb, orgId, () =>
-        knowledgeService.syncDocumentKnowledge({ documentId, extractionRunId: runId }),
-      );
+      const docRow = await db.transaction(async (tx) => {
+        const docRows = await tx
+          .select({
+            organizationId: documents.organizationId,
+            previousVersionId: documents.previousVersionId,
+          })
+          .from(documents)
+          .where(eq(documents.id, documentId))
+          .limit(1);
+        return docRows[0];
+      });
+      if (!docRow) return;
+      await runWithTenantTransaction(rawAppDb, docRow.organizationId, async () => {
+        await knowledgeService.syncDocumentKnowledge({ documentId, extractionRunId: runId });
+        if (docRow.previousVersionId) {
+          try {
+            await changeService.triggerComparison({
+              organizationId: docRow.organizationId,
+              previousDocumentId: docRow.previousVersionId,
+              newDocumentId: documentId,
+            });
+          } catch (cmpErr: unknown) {
+            const msg = cmpErr instanceof Error ? cmpErr.message : "Auto-comparison skipped";
+            console.warn(
+              `[tessivra-api] Automatic v1->v2 change detection skipped for ${documentId}: ${msg}`,
+            );
+          }
+        }
+      });
     },
   });
   await extractWorker.registerWithBoss(boss);
@@ -189,12 +213,14 @@ async function bootstrap(): Promise<void> {
     doclingClient,
     runInOrgScope: resolveWorkerOrgScope,
     onParsePublished: async (documentId) => {
-      const docRows = await systemDb
-        .select({ organizationId: documents.organizationId })
-        .from(documents)
-        .where(eq(documents.id, documentId))
-        .limit(1);
-      const orgId = docRows[0]?.organizationId;
+      const orgId = await db.transaction(async (tx) => {
+        const docRows = await tx
+          .select({ organizationId: documents.organizationId })
+          .from(documents)
+          .where(eq(documents.id, documentId))
+          .limit(1);
+        return docRows[0]?.organizationId;
+      });
       if (!orgId) return;
       await runWithTenantTransaction(rawAppDb, orgId, () =>
         extractionService.triggerAfterParse(documentId),
@@ -216,14 +242,42 @@ async function bootstrap(): Promise<void> {
     primaryKey: env.INTEGRATION_ENCRYPTION_KEY,
     additionalKeysJson: env.INTEGRATION_ENCRYPTION_KEYS_JSON,
   });
+
+  const derivedStateSecret =
+    env.GOOGLE_OAUTH_STATE_SECRET ||
+    crypto.createHmac("sha256", env.BETTER_AUTH_SECRET).update("google-oauth-state").digest("hex");
+  const googleOAuthService = new GoogleOAuthService({
+    config: {
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+      redirectUri: env.GOOGLE_OAUTH_REDIRECT_URI,
+      stateSecret: derivedStateSecret,
+      allowedRedirectOrigins: [new URL(env.BETTER_AUTH_URL).origin],
+    },
+  });
+  const googleDriveClient = new DriveV3GoogleClient();
+  const inboxService = new NormalizedEventInboxService({ repository: integrationRepository });
+
   const connectorRegistry = new ConnectorRegistry();
-  connectorRegistry.register(new GoogleDriveReadinessConnector());
+  connectorRegistry.register(
+    new GoogleDriveConnector({
+      driveClient: googleDriveClient,
+      oauthService: googleOAuthService,
+      maxUploadBytes: env.MAX_UPLOAD_BYTES,
+      maxSyncFiles: env.GOOGLE_DRIVE_MAX_SYNC_FILES,
+      webhookBaseUrl: env.GOOGLE_WEBHOOK_BASE_URL,
+    }),
+  );
 
   const integrationWorker = new IntegrationWorker({
     repository: integrationRepository,
     registry: connectorRegistry,
     vault: credentialVault,
     runInOrgScope: (organizationId, fn) => runWithTenantScope(rawAppDb, organizationId, fn),
+    onIngestResource: createIntegrationResourceIngestor({
+      documentService,
+      documentRepository: repository,
+    }),
   });
   await integrationWorker.registerWithBoss(boss);
 
@@ -232,7 +286,66 @@ async function bootstrap(): Promise<void> {
     registry: connectorRegistry,
     vault: credentialVault,
     queue: integrationQueue,
+    googleOAuthService,
+    googleDriveClient,
+    inboxService,
+    resolveWebhookChannel: async (channelId) => {
+      const rows = await systemDb
+        .select({
+          organizationId: integrationCheckpoints.organizationId,
+          connectionId: integrationCheckpoints.connectionId,
+          webhookTokenHash: integrationCheckpoints.webhookTokenHash,
+        })
+        .from(integrationCheckpoints)
+        .where(
+          and(
+            eq(integrationCheckpoints.channelId, channelId),
+            eq(integrationCheckpoints.checkpointType, "channel_watch"),
+          ),
+        )
+        .limit(1);
+      const match = rows[0];
+      if (!match?.webhookTokenHash) {
+        return null;
+      }
+      return {
+        organizationId: match.organizationId,
+        connectionId: match.connectionId,
+        webhookTokenHash: match.webhookTokenHash,
+      };
+    },
+    listExpiringWatchTargets: async (beforeDate) => {
+      const rows = await systemDb
+        .select({
+          organizationId: integrationCheckpoints.organizationId,
+          connectionId: integrationCheckpoints.connectionId,
+          scopeKey: integrationCheckpoints.scopeKey,
+        })
+        .from(integrationCheckpoints)
+        .where(
+          and(
+            eq(integrationCheckpoints.checkpointType, "channel_watch"),
+            isNotNull(integrationCheckpoints.channelExpiresAt),
+            lt(integrationCheckpoints.channelExpiresAt, beforeDate),
+          ),
+        );
+      return rows;
+    },
+    runInOrgTransaction: (organizationId, fn) =>
+      runWithTenantTransaction(rawAppDb, organizationId, fn),
   });
+
+  // Periodic watch channel renewal (every 12 hours) before Google Drive's 7-day expiry
+  const watchRenewalTimer = setInterval(
+    () => {
+      void integrationService.renewExpiringWatchChannels().catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : "Watch renewal check failed";
+        console.error(`[tessivra-api] Watch channel renewal error: ${msg}`);
+      });
+    },
+    12 * 60 * 60 * 1000,
+  );
+  watchRenewalTimer.unref();
 
   const app = createApp({
     env,
@@ -259,6 +372,7 @@ async function bootstrap(): Promise<void> {
   const shutdown = (signal: NodeJS.Signals) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(watchRenewalTimer);
 
     console.info(`[tessivra-api] Received ${signal}. Shutting down gracefully...`);
 

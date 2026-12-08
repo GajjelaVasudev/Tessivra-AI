@@ -102,12 +102,28 @@ export interface DecryptedCredentialPayload {
   metadata?: Record<string, string>;
 }
 
+export interface SyncCheckpointPayload {
+  scopeKey: string;
+  checkpointType: IntegrationCheckpointType;
+  cursorState: Record<string, unknown>;
+  channelId?: string | null;
+  resourceId?: string | null;
+  webhookTokenHash?: string | null;
+  channelExpiresAt?: Date | null;
+}
+
 export interface ConnectorExecutionContext {
   organizationId: string;
   connectionId: string;
   connectorType: string;
   config: Record<string, unknown>;
   credentials?: DecryptedCredentialPayload;
+  onCredentialsRefreshed?: (credentials: DecryptedCredentialPayload) => Promise<void>;
+  onCredentialsRevoked?: (reason: string) => Promise<void>;
+  onResource?: (
+    resource: NormalizedExternalResource,
+  ) => Promise<{ skippedUnchanged: boolean; excluded?: boolean }>;
+  onCheckpoint?: (checkpoint: SyncCheckpointPayload) => Promise<void>;
 }
 
 export interface NormalizedIntegrationEventInput {
@@ -133,6 +149,7 @@ export interface NormalizedExternalResource {
   sourceModifiedAt: Date | null;
   deleted?: boolean;
   accessLost?: boolean;
+  excluded?: boolean;
   contentBytes?: Buffer;
   aclPrincipals: string[];
   metadata: Record<string, unknown>;

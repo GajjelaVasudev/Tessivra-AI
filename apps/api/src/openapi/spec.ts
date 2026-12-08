@@ -719,6 +719,54 @@ export function buildOpenApiDocument(version: string) {
           },
         },
       },
+      "/api/integrations/google-drive/oauth/start": {
+        post: {
+          operationId: "startGoogleDriveOAuth",
+          summary: "Generate Google OAuth authorization URL with single-use state and PKCE",
+          tags: ["Integrations"],
+          responses: {
+            "200": { description: "OAuth authorization URL and state returned" },
+            "403": { description: "Insufficient permissions" },
+            "503": { description: "Google OAuth credentials not configured" },
+          },
+        },
+      },
+      "/api/integrations/google-drive/oauth/callback": {
+        get: {
+          operationId: "handleGoogleDriveOAuthCallback",
+          summary:
+            "Validate Google OAuth state, exchange authorization code, and store encrypted tokens",
+          tags: ["Integrations"],
+          responses: {
+            "200": { description: "OAuth connected (JSON format)" },
+            "302": { description: "Redirect back to Integrations UI" },
+            "403": { description: "Invalid, replayed, or cross-user/cross-org OAuth state" },
+          },
+        },
+      },
+      "/api/integrations/google-drive/oauth/exchange": {
+        post: {
+          operationId: "exchangeGoogleDriveOAuthCode",
+          summary: "Exchange authorization code and OAuth state directly via JSON API",
+          tags: ["Integrations"],
+          responses: {
+            "200": { description: "Google Drive connection activated" },
+            "403": { description: "Invalid or replayed state" },
+          },
+        },
+      },
+      "/api/integrations/google-drive/webhook": {
+        post: {
+          operationId: "receiveGoogleDriveWebhook",
+          summary: "Receive and cryptographically verify Google Drive changes.watch push pings",
+          tags: ["Integrations"],
+          responses: {
+            "200": { description: "Notification verified and incremental sync queued/coalesced" },
+            "401": { description: "Invalid channel token" },
+            "404": { description: "Unknown watch channel" },
+          },
+        },
+      },
       "/api/integrations/connections/{id}": {
         get: {
           operationId: "getIntegrationConnection",
@@ -733,9 +781,33 @@ export function buildOpenApiDocument(version: string) {
       "/api/integrations/connections/{id}/status": {
         get: {
           operationId: "getIntegrationConnectionStatus",
-          summary: "Retrieve synchronization status and recent error diagnostics for a connection",
+          summary:
+            "Retrieve synchronization status, checkpoint cursor state, resource counts, and errors",
           tags: ["Integrations"],
           responses: { "200": { description: "Connection sync health status" } },
+        },
+      },
+      "/api/integrations/connections/{id}/folders": {
+        get: {
+          operationId: "listGoogleDriveFolders",
+          summary: "Browse paginated Google Drive folders accessible to the connected account",
+          tags: ["Integrations"],
+          responses: { "200": { description: "Paginated Google Drive folders" } },
+        },
+        put: {
+          operationId: "updateGoogleDriveFolders",
+          summary:
+            "Validate and persist selected Google Drive folder IDs for synchronization scope",
+          tags: ["Integrations"],
+          responses: { "200": { description: "Selected folders updated" } },
+        },
+      },
+      "/api/integrations/connections/{id}/watch": {
+        post: {
+          operationId: "registerGoogleDriveWatchChannel",
+          summary: "Register or renew a Google Drive changes.watch push notification channel",
+          tags: ["Integrations"],
+          responses: { "200": { description: "Watch channel registered" } },
         },
       },
       "/api/integrations/connections/{id}/disconnect": {
@@ -838,7 +910,9 @@ export function buildOpenApiDocument(version: string) {
               enum: [
                 "application/pdf",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/msword",
                 "text/plain",
+                "text/csv",
               ],
             },
             sizeBytes: { type: "integer" },
