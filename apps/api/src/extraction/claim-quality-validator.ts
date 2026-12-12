@@ -48,6 +48,12 @@ const GENERIC_PREDICATES = new Set(["", "unknown", "states", "defines rule", "no
 const BOILERPLATE_METADATA_PATTERN =
   /^(?:\[\d{1,2}(?:st|nd|rd|th)?\s+[A-Z][a-z]+,?\s+\d{4}\]|New Delhi,\s+the\s+\d|G\.S\.R\.\s*\d+|S\.O\.\s*\d+|Note:\s*The principal rules|MINISTRY OF|GAZETTE OF INDIA|Short title(?:,| and)? commencement|\(\d+\)\s+These rules may be called)/i;
 
+const SYNTHETIC_DISCLAIMER_PATTERN =
+  /\b(?:fictional\s+sample\s+content|not\s+a\s+real\s+(?:company\s+)?policy|for\s+testing\s+(?:document\s+ingestion|purposes)|synthetic\s+test\s+document)\b/i;
+
+const DOCUMENT_METADATA_STATEMENT_PATTERN =
+  /^(?:document\s+ownership\s+is\s+assigned\s+to|the\s+(?:owner|author|last\s+updated\s+date|effective\s+date)\s+of\s+(?:the\s+)?(?:document|policy|sop|standard\s+operating\s+procedure|procedure|faq)\b|document\s+was\s+last\s+updated\s+on\b|(?:customer\s+refund\s+policy|support\s+standard\s+operating\s+procedure)\s+(?:is\s+owned\s+by|has\s+effective\s+date|is\s+designated\s+as)\b)/i;
+
 const ORPHAN_FRAGMENT_START =
   /^(?:\([a-z0-9ivx]+\)\s+[a-z]|provided that\b|except that\b|and\s+[a-z]|or\s+[a-z]|shall be deemed\b|nothing in\b|whereby\b)/i;
 
@@ -145,7 +151,7 @@ const MULTIPLE_OBLIGATIONS_PATTERN =
   /(?:;\s*\([a-z0-9ivx]+\)\s+.*){2,}|\bshall\b[^.;]{10,}\band\s+shall\b/i;
 
 const FINITE_VERB_HINT =
-  /\b(?:is|are|was|were|be|been|shall|must|may|can|will|mean|means|refers|includes|requires|prohibits|allows|permits|applies|provides|specifies|establishes|consists|entitles|received|liable|substitute|substitutes|substituted|amend|amends|amended|insert|inserts|inserted|omit|omits|omitted|replace|replaces|replaced|repeal|repeals|repealed|extends|extended|comes|commence|commences|constitute|constitutes|deemed|imposed|forbids|bans)\b/i;
+  /\b(?:is|are|was|were|be|been|shall|must|may|can|will|should|could|would|mean|means|refers|includes|requires|require|prohibits|prohibit|allows|allow|permits|permit|applies|apply|provides|provide|specifies|specify|establishes|establish|consists|entitles|received|liable|substitute|substitutes|substituted|amend|amends|amended|insert|inserts|inserted|omit|omits|omitted|replace|replaces|replaced|repeal|repeals|repealed|extends|extended|comes|commence|commences|constitute|constitutes|deemed|imposed|forbids|bans|defines|define|defined|checks|check|checked|records|record|recorded|confirms|confirm|confirmed|verifies|verify|verified|escalates|escalate|escalated|contacts|contact|contacted|handles|handle|handled|explains|explain|explained|uses|use|used|determines|determine|determined|submits|submit|submitted|approves|approve|approved|rejects|reject|rejected|reviews|review|reviewed|implements|implement|implemented|governs|govern|governed|collects|collect|collected|promises|promise|promised|requests|request|requested|falls|fall|ensures|ensure|maintains|maintain|notifies|notify|reports|report|restricts|restrict|grants|grant|assigns|assign|states|state|describes|describe)\b/i;
 
 export function assessClaimQuality(input: QualityCheckSubjectInput): ClaimQualityAssessment {
   const issues: string[] = [];
@@ -172,7 +178,13 @@ export function assessClaimQuality(input: QualityCheckSubjectInput): ClaimQualit
     issues.push("HEADING_AS_OBLIGATION: Heading text extracted without an actionable rule.");
   }
 
-  // 2. Generic document metadata mistaken for operational requirement
+  if (SYNTHETIC_DISCLAIMER_PATTERN.test(statement) || SYNTHETIC_DISCLAIMER_PATTERN.test(quote)) {
+    issues.push(
+      "SYNTHETIC_DISCLAIMER: Non-substantive testing disclaimer is not an organizational rule.",
+    );
+  }
+
+  // 2. Generic document metadata mistaken for operational requirement or substantive rule
   const operationalCategories = new Set<ClaimCategory>([
     "requirement",
     "prohibition",
@@ -182,9 +194,12 @@ export function assessClaimQuality(input: QualityCheckSubjectInput): ClaimQualit
     "deadline",
     "business_rule",
   ]);
-  if (BOILERPLATE_METADATA_PATTERN.test(statement) && operationalCategories.has(input.category)) {
+  if (
+    (BOILERPLATE_METADATA_PATTERN.test(statement) && operationalCategories.has(input.category)) ||
+    DOCUMENT_METADATA_STATEMENT_PATTERN.test(statement)
+  ) {
     issues.push(
-      "METADATA_NOT_OPERATIONAL: Document header, Gazette citation, or commencement boilerplate tagged as an operational rule.",
+      "METADATA_NOT_OPERATIONAL: Document header, Gazette citation, or document-level metadata is not an operational rule.",
     );
   }
 
@@ -333,7 +348,12 @@ export function assessClaimQuality(input: QualityCheckSubjectInput): ClaimQualit
       issues.some((i) => i.startsWith("METADATA_NOT_OPERATIONAL"))) &&
     wordCount <= 8;
 
-  if (isNonSubstantiveJunk || wordCount < 3) {
+  const isSyntheticDisclaimer = issues.some((i) => i.startsWith("SYNTHETIC_DISCLAIMER"));
+  const isMetadataOnly =
+    issues.some((i) => i.startsWith("METADATA_NOT_OPERATIONAL")) &&
+    DOCUMENT_METADATA_STATEMENT_PATTERN.test(statement);
+
+  if (isNonSubstantiveJunk || isSyntheticDisclaimer || isMetadataOnly || wordCount < 3) {
     validationStatus = "rejected";
   } else if (issues.length > 0) {
     validationStatus = "flagged";
