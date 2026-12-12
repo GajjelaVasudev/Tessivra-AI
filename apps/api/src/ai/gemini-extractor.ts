@@ -740,6 +740,41 @@ export function planExtractionUnits(input: {
   return { batches, preSkippedOutcomes };
 }
 
+export interface BatchClassificationCandidate {
+  classification: DocumentClassificationResult;
+  extractedClaimsCount: number;
+}
+
+/**
+ * Selects the best document classification across multi-batch Gemini responses.
+ * Prioritizes specific categories over `other_unknown`, then batches with extracted
+ * substantive claims over metadata-only batches, then higher confidence.
+ */
+export function selectBetterDocumentClassification(
+  current: BatchClassificationCandidate | null,
+  incoming: BatchClassificationCandidate,
+): BatchClassificationCandidate {
+  if (!current) {
+    return incoming;
+  }
+
+  const currentSpecific = current.classification.documentCategory !== "other_unknown";
+  const incomingSpecific = incoming.classification.documentCategory !== "other_unknown";
+  if (incomingSpecific !== currentSpecific) {
+    return incomingSpecific ? incoming : current;
+  }
+
+  const currentHasClaims = current.extractedClaimsCount > 0;
+  const incomingHasClaims = incoming.extractedClaimsCount > 0;
+  if (incomingHasClaims !== currentHasClaims) {
+    return incomingHasClaims ? incoming : current;
+  }
+
+  return incoming.classification.confidence > current.classification.confidence
+    ? incoming
+    : current;
+}
+
 function verifyModelClassification(
   candidate: z.infer<typeof DocumentClassificationCandidateSchema> | undefined,
   sections: DocumentSectionRow[],
@@ -958,7 +993,7 @@ export class GeminiKnowledgeExtractor implements KnowledgeExtractor {
     const seenCandidateKeys = new Set<string>();
     const usageRecords: UsageTelemetryDraft[] = [];
     const sectionOutcomes: SectionExtractionOutcomeDraft[] = [...preSkippedOutcomes];
-    let bestClassification: DocumentClassificationResult | null = null;
+    let bestClassification: BatchClassificationCandidate | null = null;
     let succeededBatches = 0;
     let lastError: AiExtractionError | null = null;
 
@@ -1055,11 +1090,11 @@ export class GeminiKnowledgeExtractor implements KnowledgeExtractor {
             allSections,
             fallbackClassification,
           );
-          if (
-            validated.data.documentClassification &&
-            (!bestClassification || verifiedBatchClass.confidence > bestClassification.confidence)
-          ) {
-            bestClassification = verifiedBatchClass;
+          if (validated.data.documentClassification) {
+            bestClassification = selectBetterDocumentClassification(bestClassification, {
+              classification: verifiedBatchClass,
+              extractedClaimsCount: validated.data.claims.length,
+            });
           }
 
           const usageMeta = response.usageMetadata;
@@ -1208,8 +1243,17 @@ export class GeminiKnowledgeExtractor implements KnowledgeExtractor {
       throw new FailedExtractionWithUsageError(lastError, usageRecords, sectionOutcomes);
     }
 
+    let resolvedClassification = bestClassification?.classification ?? fallbackClassification;
+    if (
+      resolvedClassification.documentCategory === "other_unknown" &&
+      candidates.length > 0 &&
+      fallbackClassification.documentCategory !== "other_unknown"
+    ) {
+      resolvedClassification = fallbackClassification;
+    }
+
     return {
-      classification: bestClassification ?? fallbackClassification,
+      classification: resolvedClassification,
       candidates,
       usageRecords,
       sectionOutcomes,
