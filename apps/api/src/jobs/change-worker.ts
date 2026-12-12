@@ -104,6 +104,7 @@ export class PolicyChangeAnalysisWorker {
           previousClaims: claim.previousClaims,
           newClaims: claim.newClaims,
           knowledgeGraph: claim.knowledgeGraph,
+          analysisGeneration: payload.analysisGeneration,
         });
 
         const supersededIds = new Set(

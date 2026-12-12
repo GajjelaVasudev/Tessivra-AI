@@ -83,24 +83,78 @@ const GENERIC_NON_DOMAIN_TOKENS = new Set([
   "organization",
   "notice",
   "notification",
+  "date",
+  "updated",
+  "owner",
+  "ownership",
+  "version",
+  "document",
+  "fictional",
+  "sample",
+  "testing",
+  "december",
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
 ]);
+
+const METADATA_OR_DISCLAIMER_CLAIM_PATTERN =
+  /\b(?:fictional\s+sample\s+content|not\s+a\s+real\s+(?:company\s+)?policy|for\s+testing\s+purposes)\b|^(?:document\s+ownership\s+is\s+assigned\s+to|the\s+(?:owner|author|last\s+updated\s+date|effective\s+date)\s+of\s+(?:the\s+)?(?:document|policy|sop|standard\s+operating\s+procedure|procedure|faq)\b|document\s+was\s+last\s+updated\s+on\b|(?:customer\s+refund\s+policy|support\s+standard\s+operating\s+procedure)\s+(?:is\s+owned\s+by|has\s+effective\s+date|is\s+designated\s+as)\b)/i;
+
+const EXPLICIT_POLICY_DEPENDENCY_PATTERN =
+  /\b(?:implements|governed\s+by|pursuant\s+to|in\s+accordance\s+with|reviewed\s+(?:if|when|upon)\s+(?:the\s+)?policy\s+changes|pol-[a-z0-9-]+)\b/i;
+
+const EXPLICIT_EXCEPTION_CARVEOUT_PATTERN =
+  /\b(?:exception|outside\s+the\s+.*window|non-?refundable|manager\s+approval|unless|except|carve-?out)\b/i;
+
+function isNonOperationalMetadataClaim(record: ClaimDetailRecord): boolean {
+  if (record.claim.validationStatus === "rejected") {
+    return true;
+  }
+  if (
+    record.claim.validationIssues.some(
+      (i) => i.startsWith("SYNTHETIC_DISCLAIMER") || i.startsWith("METADATA_NOT_OPERATIONAL"),
+    )
+  ) {
+    return true;
+  }
+  const combined = `${record.claim.claimStatement} ${record.evidence.map((e) => e.evidence.verbatimQuote).join(" ")}`;
+  if (METADATA_OR_DISCLAIMER_CLAIM_PATTERN.test(combined)) {
+    return true;
+  }
+  return false;
+}
 
 function extractCoreDomainTopics(text: string): string[] {
   return extractDomainTokens(text).filter((tok) => !GENERIC_NON_DOMAIN_TOKENS.has(tok));
 }
 
 function buildFindingFingerprint(input: {
+  analysisGeneration?: number;
   claimChangeFingerprint: string;
+  changedClaimId: string | null;
   affectedDocumentId: string;
   affectedClaimId: string;
+  relationshipType: ImpactRelationshipType;
 }): string {
   return crypto
     .createHash("sha256")
     .update(
       JSON.stringify({
+        analysisGeneration: input.analysisGeneration ?? 1,
         claimChangeFingerprint: input.claimChangeFingerprint,
+        changedClaimId: input.changedClaimId ?? null,
         affectedDocumentId: input.affectedDocumentId,
         affectedClaimId: input.affectedClaimId,
+        relationshipType: input.relationshipType,
       }),
     )
     .digest("hex");
@@ -280,7 +334,7 @@ function computeDeterministicConfidence(factors: ConfidenceFactorsSnapshot): {
   const bounded = Math.round(Math.max(0.25, Math.min(0.98, score)) * 100) / 100;
   return {
     confidence: bounded,
-    rationale: `Confidence ${String(Math.round(bounded * 100))}% computed deterministically from: ${reasons.join("; ")}.`,
+    rationale: `Heuristic certainty score ${String(Math.round(bounded * 100))}/100 (non-probabilistic) computed deterministically from: ${reasons.join("; ")}.`,
   };
 }
 
@@ -324,7 +378,9 @@ function computeIndependentSeverity(input: {
 
   if (
     input.impactClassification === "confirmed_outdated" ||
-    (input.changeSignificance === "high" && isExternalObligation) ||
+    (input.changeSignificance === "high" &&
+      isExternalObligation &&
+      input.impactCategory === "deadline_shift") ||
     isProhibitionOrPenalty
   ) {
     return {
@@ -358,6 +414,7 @@ export function analyzeOrganizationalImpact(input: {
   previousClaims?: ClaimDetailRecord[];
   newClaims?: ClaimDetailRecord[];
   knowledgeGraph?: ImpactKnowledgeGraphContext;
+  analysisGeneration?: number;
 }): DetectedImpactFinding[] {
   const findings: DetectedImpactFinding[] = [];
   const seenFingerprints = new Set<string>();
@@ -403,8 +460,8 @@ export function analyzeOrganizationalImpact(input: {
 
     for (const candidateDoc of input.candidateDocuments) {
       for (const claimRecord of candidateDoc.claims) {
-        // Never mark a document affected without verified supporting evidence
-        if (claimRecord.evidence.length === 0) {
+        // Never mark a document affected without verified supporting evidence or from metadata/disclaimers
+        if (claimRecord.evidence.length === 0 || isNonOperationalMetadataClaim(claimRecord)) {
           continue;
         }
 
@@ -446,7 +503,7 @@ export function analyzeOrganizationalImpact(input: {
         const sharedEntityIds = [...candEntityIds].filter((id) => changedEntityIds.has(id));
 
         const claimCoreTopics = extractCoreDomainTopics(
-          `${claimRecord.claim.subject} ${claimRecord.claim.predicate} ${claimRecord.claim.claimStatement} ${claimRecord.evidence.map((e) => e.evidence.verbatimQuote).join(" ")}`,
+          `${claimRecord.claim.subject} ${claimRecord.claim.predicate} ${claimRecord.claim.claimStatement} ${claimRecord.claim.sourceSection ?? ""} ${claimRecord.evidence.map((e) => `${e.sectionHeading ?? ""} ${e.evidence.verbatimQuote}`).join(" ")}`,
         );
         const sharedCoreTopics = claimCoreTopics.filter((tok) => changeCoreTopics.has(tok));
 
@@ -469,8 +526,12 @@ export function analyzeOrganizationalImpact(input: {
         }
 
         const candIsException = isExceptionClaim(claimRecord);
+        const candHasExplicitException =
+          candIsException && EXPLICIT_EXCEPTION_CARVEOUT_PATTERN.test(claimCombinedText);
         const exceptionMismatch =
-          Boolean(changedClaimRecord) && changedIsException !== candIsException;
+          Boolean(changedClaimRecord) &&
+          changedIsException !== candIsException &&
+          (candHasExplicitException || !changedIsException);
 
         const referencesPreviousValue = textMatchesNumericOrDurationValue(
           claimCombinedText,
@@ -480,6 +541,11 @@ export function analyzeOrganizationalImpact(input: {
           claimCombinedText,
           change.newValue,
         );
+        const hasPolicyDependencyRef = EXPLICIT_POLICY_DEPENDENCY_PATTERN.test(claimCombinedText);
+        const hasExceptionReviewCue = EXPLICIT_EXCEPTION_CARVEOUT_PATTERN.test(claimCombinedText);
+        const isDurationRuleChange =
+          change.changeField === "duration" &&
+          extractDurationSignals(change.previousValue ?? "").length > 0;
 
         let impactClassification: ImpactClassification;
         let relationshipType: ImpactRelationshipType;
@@ -488,7 +554,8 @@ export function analyzeOrganizationalImpact(input: {
         let recommendedAction: string;
 
         if (
-          !exceptionMismatch &&
+          !candHasExplicitException &&
+          (!exceptionMismatch || isDurationRuleChange) &&
           change.changeType === "modified" &&
           referencesPreviousValue &&
           !referencesUpdatedValue
@@ -526,28 +593,30 @@ export function analyzeOrganizationalImpact(input: {
           reason = `Active conflict detected against "${candidateDoc.document.filename}" regarding ${change.affectedConcept}.`;
           recommendedAction = `Reconcile conflicting obligation in "${candidateDoc.document.filename}" with "${change.newValue ?? change.affectedConcept}".`;
         } else if (
-          !exceptionMismatch &&
-          (sharedEntityIds.length > 0 ||
-            (claimSig.durations.length > 0 &&
-              extractDurationSignals(change.newValue ?? "").length > 0))
+          hasPolicyDependencyRef ||
+          hasExceptionReviewCue ||
+          exceptionMismatch ||
+          (claimSig.durations.length > 0 &&
+            extractDurationSignals(change.newValue ?? "").length > 0)
         ) {
           impactClassification = "potentially_affected";
-          relationshipType = sharedEntityIds.length > 0 ? "indirect" : "uncertain";
-          relationshipExplanation =
-            sharedEntityIds.length > 0
-              ? `Indirect link via ${String(sharedEntityIds.length)} shared knowledge-graph entity relationship(s) without directly quoting "${change.previousValue ?? change.affectedConcept}".`
+          relationshipType =
+            hasPolicyDependencyRef || (!exceptionMismatch && sharedEntityIds.length > 0)
+              ? "indirect"
+              : "uncertain";
+          relationshipExplanation = hasPolicyDependencyRef
+            ? `Indirect policy dependency: "${candidateDoc.document.filename}" explicitly references or implements the changed policy.`
+            : exceptionMismatch || hasExceptionReviewCue
+              ? `Uncertain exception/verification relationship: provision in "${candidateDoc.document.filename}" depends on scope, verification, or exception handling for ${change.affectedConcept}.`
               : `Uncertain link: "${candidateDoc.document.filename}" mentions [${sharedCoreTopics.join(", ")}] with a different timeframe ("${claimSig.durations[0]?.formattedValue ?? claimRecord.claim.objectValue}").`;
-          reason = `Document "${candidateDoc.document.filename}" mentions ${sharedCoreTopics.join(", ") || "linked organizational entities"} (${claimSig.durations[0]?.formattedValue ?? claimRecord.claim.objectValue}) that should be checked against the updated ${change.affectedConcept}.`;
+          reason = `Document "${candidateDoc.document.filename}" references ${sharedCoreTopics.join(", ") || change.affectedConcept} (${claimSig.durations[0]?.formattedValue ?? claimRecord.claim.objectValue}) that should be verified against the updated ${change.affectedConcept}.`;
           recommendedAction = `Review section in "${candidateDoc.document.filename}" to verify whether this obligation depends on ${change.affectedConcept}.`;
         } else {
-          impactClassification = "potentially_affected";
-          relationshipType =
-            exceptionMismatch || sharedCoreTopics.length < 2 ? "uncertain" : "indirect";
-          relationshipExplanation = exceptionMismatch
-            ? `Uncertain exception relationship: one provision states an exception/condition while the other states a general rule for ${change.affectedConcept}.`
-            : `Indirect thematic relationship across [${sharedCoreTopics.join(", ") || change.affectedConcept}] requiring human verification.`;
-          reason = `Document "${candidateDoc.document.filename}" references related ${sharedCoreTopics.join(", ") || "linked entities"} rules/procedures that may be impacted by the ${change.affectedConcept} change.`;
-          recommendedAction = `Review referenced section in "${candidateDoc.document.filename}" against the updated ${change.affectedConcept}.`;
+          impactClassification = "related_unaffected";
+          relationshipType = "indirect";
+          relationshipExplanation = `Related procedural/topic overlap across [${sharedCoreTopics.join(", ") || change.affectedConcept}] without referencing the superseded rule value or an explicit policy dependency.`;
+          reason = `Document "${candidateDoc.document.filename}" shares general domain context (${sharedCoreTopics.join(", ") || "linked entities"}) with ${change.affectedConcept} without requiring an immediate rule change.`;
+          recommendedAction = `No immediate rule change required; verify only if "${candidateDoc.document.filename}" workflow steps are affected.`;
         }
 
         // Gather teams & processes strictly from KB entity relationships and explicit claim text
@@ -623,9 +692,14 @@ export function analyzeOrganizationalImpact(input: {
         });
 
         const findingFingerprint = buildFindingFingerprint({
+          ...(input.analysisGeneration !== undefined
+            ? { analysisGeneration: input.analysisGeneration }
+            : {}),
           claimChangeFingerprint: change.changeFingerprint,
+          changedClaimId: change.newClaimId ?? change.previousClaimId,
           affectedDocumentId: candidateDoc.document.id,
           affectedClaimId: claimRecord.claim.id,
+          relationshipType,
         });
 
         if (seenFingerprints.has(findingFingerprint)) {

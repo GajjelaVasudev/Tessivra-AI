@@ -732,7 +732,8 @@ export function PolicyChangesPage() {
                             )}
                             {finding.confidence !== null && (
                               <span className="font-mono text-muted-foreground">
-                                {String(Math.round(finding.confidence * 100))}% confidence
+                                {String(Math.round(finding.confidence * 100))}/100 heuristic
+                                certainty
                               </span>
                             )}
                           </div>
@@ -802,7 +803,9 @@ export function PolicyChangesPage() {
                         <div className="space-y-1 rounded border border-border bg-muted/10 p-2 text-[11px] text-muted-foreground">
                           {finding.confidenceRationale && (
                             <p>
-                              <span className="font-semibold text-foreground">Confidence:</span>{" "}
+                              <span className="font-semibold text-foreground">
+                                Heuristic Certainty:
+                              </span>{" "}
                               {finding.confidenceRationale}
                             </p>
                           )}
