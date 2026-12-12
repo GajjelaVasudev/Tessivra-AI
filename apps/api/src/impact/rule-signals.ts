@@ -201,7 +201,7 @@ function parseNumericToken(token: string): number | null {
 
 export function extractDurationSignals(text: string): DurationSignal[] {
   const regex =
-    /\b(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|ninety)[-\s]+(?:(calendar|business|working)\s+)?(days?|weeks?|months?|hours?)\b/gi;
+    /\b(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|ninety)[-\s]+(?:(calendar|business|working)[-\s]+)?(days?|weeks?|months?|hours?)\b/gi;
 
   const out: DurationSignal[] = [];
   const seen = new Set<string>();
@@ -339,11 +339,17 @@ export function inferAffectedConcept(claim: ClaimDetailRecord): string {
 }
 
 export function extractRuleSignals(record: ClaimDetailRecord): StructuredRuleSignals {
-  const quotesText = record.evidence.map((e) => e.evidence.verbatimQuote).join(" ");
+  const quotesText = record.evidence
+    .map((e) => e.evidence.verbatimQuote)
+    .join(" ")
+    .trim();
   const fullText = `${record.claim.claimStatement} ${record.claim.objectValue} ${record.claim.conditions.join(" ")} ${quotesText}`;
   const durations = extractDurationSignals(fullText);
   const numerics = extractNumericSignals(fullText);
-  const modality = inferModality(`${record.claim.claimStatement} ${record.claim.predicate}`);
+  // Prefer verified source quotation for obligation modality so LLM paraphrasing cannot invent a modality shift
+  const modalitySource =
+    quotesText.length > 0 ? quotesText : `${record.claim.claimStatement} ${record.claim.predicate}`;
+  const modality = inferModality(modalitySource);
   const domainTokens = extractDomainTokens(
     `${record.claim.subject} ${record.claim.predicate} ${record.claim.claimStatement} ${record.claim.conditions.join(" ")}`,
   );
