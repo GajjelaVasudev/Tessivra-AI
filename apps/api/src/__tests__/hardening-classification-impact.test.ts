@@ -1,0 +1,1273 @@
+import crypto from "node:crypto";
+import path from "node:path";
+import { config as loadDotenv } from "dotenv";
+import { and, eq } from "drizzle-orm";
+import request from "supertest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../app.js";
+import { DrizzleChangeAnalysisRepository } from "../db/change-repository.js";
+import { createDatabaseClient } from "../db/client.js";
+import { DrizzleExtractionRepository } from "../db/extraction-repository.js";
+import { DrizzleKnowledgeRepository } from "../db/knowledge-repository.js";
+import {
+  changeAnalyses,
+  claims,
+  documentSections,
+  documents,
+  extractionRuns,
+  impactFindings,
+  impactReviewDecisions,
+  logicalDocuments,
+  parseAttempts,
+  type ClaimCategory,
+  type DocumentRow,
+  type DocumentSectionRow,
+} from "../db/schema.js";
+import {
+  createTenantAwareDatabaseProxy,
+  runWithTenantScope,
+  runWithTenantTransaction,
+} from "../db/tenant-context.js";
+import { verifyAndGroundClaims } from "../extraction/evidence-validator.js";
+import { PolicyChangeDetector } from "../impact/change-detector.js";
+import { analyzeOrganizationalImpact } from "../impact/impact-analyzer.js";
+import { PolicyChangeAnalysisWorker } from "../jobs/change-worker.js";
+import { createDatabaseTenantRunner, type AuthContext } from "../middleware/auth.js";
+import { ChangeAnalysisService } from "../services/change-service.js";
+import type { ClaimDetailRecord } from "../db/extraction-repository.js";
+
+loadDotenv({ path: path.resolve(import.meta.dirname, "../../../../.env"), quiet: true });
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const RUN_PG_TESTS = Boolean(DATABASE_URL && process.env.TESSIVRA_RUN_PG_TESTS === "1");
+
+function makeSection(
+  id: string,
+  documentId: string,
+  heading: string,
+  content: string,
+): DocumentSectionRow {
+  return {
+    id,
+    documentId,
+    parseAttemptId: crypto.randomUUID(),
+    ordinal: 0,
+    heading,
+    headingLevel: 1,
+    sectionPath: [heading],
+    pageNo: 1,
+    pageEnd: 1,
+    content,
+    contentHash: crypto.createHash("sha256").update(content).digest("hex"),
+    anchor: {
+      kind: "pdf_bbox",
+      pageNo: 1,
+      bbox: null,
+      charspan: null,
+      doclingItemRef: null,
+      sectionPath: [heading],
+    },
+    createdAt: new Date(),
+  };
+}
+
+function makeDoc(
+  id: string,
+  filename: string,
+  organizationId = "org-test",
+  versionNumber = 1,
+): DocumentRow {
+  return {
+    id,
+    organizationId,
+    filename,
+    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    sizeBytes: 1024,
+    storageKey: `key-${id}`,
+    contentHash: crypto.createHash("sha256").update(`${filename}:${id}`).digest("hex"),
+    status: "parsed",
+    parseGeneration: 1,
+    activeParseAttemptId: null,
+    extractionGeneration: 1,
+    activeExtractionRunId: null,
+    logicalDocumentId: null,
+    versionNumber,
+    previousVersionId: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+}
+
+function makeClaimDetail(input: {
+  id?: string;
+  documentId: string;
+  documentFilename: string;
+  category: ClaimCategory;
+  claimStatement: string;
+  subject: string;
+  predicate: string;
+  objectValue: string;
+  quote: string;
+  conditions?: string[];
+  deadlineOrDuration?: string | null;
+  validationStatus?: "accepted" | "flagged" | "rejected";
+  validationIssues?: string[];
+}): ClaimDetailRecord {
+  const claimId = input.id ?? crypto.randomUUID();
+  const sectionId = crypto.randomUUID();
+  return {
+    claim: {
+      id: claimId,
+      organizationId: "org-test",
+      documentId: input.documentId,
+      parseAttemptId: crypto.randomUUID(),
+      extractionRunId: crypto.randomUUID(),
+      category: input.category,
+      claimStatement: input.claimStatement,
+      subject: input.subject,
+      predicate: input.predicate,
+      objectValue: input.objectValue,
+      conditions: input.conditions ?? [],
+      applicabilityScope: null,
+      effectiveDate: null,
+      deadlineOrDuration: input.deadlineOrDuration ?? null,
+      sourceSection: "Refund Verification",
+      sourcePage: 1,
+      amendmentDetails: null,
+      confidence: 0.9,
+      claimFingerprint: crypto.createHash("sha256").update(claimId).digest("hex"),
+      validationStatus: input.validationStatus ?? "accepted",
+      validationIssues: input.validationIssues ?? [],
+      reviewStatus: "proposed",
+      reviewedBy: null,
+      reviewedAt: null,
+      isActive: true,
+      validFrom: null,
+      validUntil: null,
+      observedAt: new Date(),
+      supersededAt: null,
+      supersededByClaimId: null,
+      temporalStatus: "current",
+      embeddingContentHash: null,
+      embeddingModel: null,
+      embedding: null,
+      searchTsv: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+    documentFilename: input.documentFilename,
+    decisions: [],
+    evidence: [
+      {
+        evidence: {
+          id: crypto.randomUUID(),
+          documentId: input.documentId,
+          claimId,
+          sectionId,
+          verbatimQuote: input.quote,
+          quoteHash: crypto.createHash("sha256").update(input.quote).digest("hex"),
+          matchType: "exact",
+          charStart: 0,
+          charEnd: input.quote.length,
+          pageNo: 1,
+          anchor: {
+            kind: "pdf_bbox",
+            pageNo: 1,
+            bbox: null,
+            charspan: null,
+            doclingItemRef: null,
+            sectionPath: ["Refund Verification"],
+          },
+          createdAt: new Date(),
+        },
+        sectionHeading: "Refund Verification",
+        sectionPath: ["Refund Verification"],
+      },
+    ],
+  };
+}
+
+describe("Final Hardening Sprint — Extraction, Comparison, Classification & Precision", () => {
+  // 1-5: Extraction & Evidence
+  it("1. Metadata does not become a substantive policy claim", () => {
+    const docId = crypto.randomUUID();
+    const secId = crypto.randomUUID();
+    const sec = makeSection(
+      secId,
+      docId,
+      "Metadata",
+      "Owner: Customer Operations. Effective Date: 12 December 2026.",
+    );
+    const res = verifyAndGroundClaims(
+      [
+        {
+          category: "informational_statement",
+          claimStatement: "The owner of the document and process is Customer Operations.",
+          subject: "Customer Operations",
+          predicate: "owns",
+          objectValue: "document and process",
+          conditions: [],
+          evidence: [{ sectionId: secId, verbatimQuote: "Customer Operations" }],
+        },
+      ],
+      [sec],
+    );
+    expect(res.verifiedClaims).toHaveLength(0);
+    expect(res.rejectedClaims).toHaveLength(1);
+    expect(
+      res.rejectedClaims[0]?.validationIssues.some((i) => i.startsWith("METADATA_NOT_OPERATIONAL")),
+    ).toBe(true);
+  });
+
+  it("2. Synthetic disclaimer does not become a substantive policy claim", () => {
+    const docId = crypto.randomUUID();
+    const secId = crypto.randomUUID();
+    const sec = makeSection(
+      secId,
+      docId,
+      "Disclaimer",
+      "Fictional sample content for testing document ingestion, knowledge extraction, change detection, and impact analysis. Not a real company policy.",
+    );
+    const res = verifyAndGroundClaims(
+      [
+        {
+          category: "informational_statement",
+          claimStatement: "Document is fictional sample content for testing purposes.",
+          subject: "Document",
+          predicate: "is",
+          objectValue: "fictional sample content for testing purposes",
+          conditions: [],
+          evidence: [
+            {
+              sectionId: secId,
+              verbatimQuote:
+                "Fictional sample content for testing document ingestion, knowledge extraction, change detection, and impact analysis.",
+            },
+          ],
+        },
+      ],
+      [sec],
+    );
+    expect(res.verifiedClaims).toHaveLength(0);
+    expect(res.rejectedClaims).toHaveLength(1);
+    expect(
+      res.rejectedClaims[0]?.validationIssues.some((i) => i.startsWith("SYNTHETIC_DISCLAIMER")),
+    ).toBe(true);
+  });
+
+  it("3. Complete standalone sentences are not incorrectly flagged as fragments", () => {
+    const docId = crypto.randomUUID();
+    const secId = crypto.randomUUID();
+    const content =
+      "This policy defines the conditions and process for customer refund requests. Customers should contact Support and provide their order reference. Support staff checks and records the eligibility check in the support case.";
+    const sec = makeSection(secId, docId, "Policy Rules", content);
+    const res = verifyAndGroundClaims(
+      [
+        {
+          category: "policy",
+          claimStatement:
+            "This policy defines the conditions and process for customer refund requests.",
+          subject: "This policy",
+          predicate: "defines",
+          objectValue: "conditions and process for customer refund requests",
+          conditions: [],
+          evidence: [
+            {
+              sectionId: secId,
+              verbatimQuote:
+                "This policy defines the conditions and process for customer refund requests.",
+            },
+          ],
+        },
+        {
+          category: "procedure",
+          claimStatement: "Customers should contact Support and provide their order reference.",
+          subject: "Customers",
+          predicate: "should contact",
+          objectValue: "Support with order reference",
+          conditions: [],
+          evidence: [
+            {
+              sectionId: secId,
+              verbatimQuote: "Customers should contact Support and provide their order reference.",
+            },
+          ],
+        },
+        {
+          category: "procedure",
+          claimStatement:
+            "Support staff checks and records the eligibility check in the support case.",
+          subject: "Support staff",
+          predicate: "checks and records",
+          objectValue: "eligibility check in the support case",
+          conditions: [],
+          evidence: [
+            {
+              sectionId: secId,
+              verbatimQuote:
+                "Support staff checks and records the eligibility check in the support case.",
+            },
+          ],
+        },
+      ],
+      [sec],
+    );
+    expect(res.verifiedClaims).toHaveLength(3);
+    for (const c of res.verifiedClaims) {
+      expect(c.validationIssues.some((i: string) => i.startsWith("INCOMPLETE_FRAGMENT"))).toBe(
+        false,
+      );
+    }
+  });
+
+  it("4. Exact quotation matches its correct source section", () => {
+    const docId = crypto.randomUUID();
+    const secA = makeSection(
+      crypto.randomUUID(),
+      docId,
+      "Scope",
+      "Refunds apply to direct orders.",
+    );
+    const secB = makeSection(
+      crypto.randomUUID(),
+      docId,
+      "Window",
+      "Customers may request a refund within 7 calendar days of the purchase date.",
+    );
+    const res = verifyAndGroundClaims(
+      [
+        {
+          category: "deadline",
+          claimStatement:
+            "Customers may request a refund within 7 calendar days of the purchase date.",
+          subject: "Customers",
+          predicate: "may request",
+          objectValue: "a refund within 7 calendar days",
+          conditions: [],
+          evidence: [
+            {
+              sectionId: secB.id,
+              verbatimQuote:
+                "Customers may request a refund within 7 calendar days of the purchase date.",
+            },
+          ],
+        },
+      ],
+      [secA, secB],
+    );
+    expect(res.verifiedClaims).toHaveLength(1);
+    expect(res.verifiedClaims[0]?.evidence[0]?.sectionId).toBe(secB.id);
+    expect(res.verifiedClaims[0]?.evidence[0]?.matchType).toBe("exact");
+  });
+
+  it("5. Insufficient contextual evidence is flagged", () => {
+    const docId = crypto.randomUUID();
+    const secId = crypto.randomUUID();
+    const sec = makeSection(
+      secId,
+      docId,
+      "Header",
+      "12 December 2026 refund policy applies to all orders.",
+    );
+    const res = verifyAndGroundClaims(
+      [
+        {
+          category: "requirement",
+          claimStatement: "Customers must submit refund requests before the cutoff date.",
+          subject: "Customers",
+          predicate: "must submit",
+          objectValue: "refund requests",
+          conditions: [],
+          evidence: [{ sectionId: secId, verbatimQuote: "12 December 2026" }],
+        },
+      ],
+      [sec],
+    );
+    expect(res.verifiedClaims).toHaveLength(1);
+    expect(res.verifiedClaims[0]?.validationStatus).toBe("flagged");
+    expect(
+      res.verifiedClaims[0]?.validationIssues.some((i: string) =>
+        i.startsWith("INSUFFICIENT_SOURCE_CONTEXT"),
+      ),
+    ).toBe(true);
+  });
+
+  // 6-9: Semantic Comparison
+  it("6. Seven-day to fourteen-day hyphenated change is detected as duration change", async () => {
+    const detector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 10000,
+      maxOutputTokens: 1024,
+    });
+    const v1DocId = crypto.randomUUID();
+    const v2DocId = crypto.randomUUID();
+    const prev = makeClaimDetail({
+      documentId: v1DocId,
+      documentFilename: "Refund Policy.docx",
+      category: "condition_exception",
+      claimStatement:
+        "A customer is eligible to request a refund when submitted within the 7-calendar-day refund window.",
+      subject: "Customer",
+      predicate: "is eligible for",
+      objectValue: "refund request",
+      quote:
+        "A customer is eligible to request a refund when the request is submitted within the 7-calendar-day refund window and the purchase can be verified.",
+    });
+    const next = makeClaimDetail({
+      documentId: v2DocId,
+      documentFilename: "Refund Policy.docx",
+      category: "requirement",
+      claimStatement:
+        "A customer is eligible to request a refund when submitted within the 14-calendar-day refund window.",
+      subject: "Customer",
+      predicate: "is eligible for",
+      objectValue: "refund request",
+      quote:
+        "A customer is eligible to request a refund when the request is submitted within the 14-calendar-day refund window and the purchase can be verified.",
+    });
+    const res = await detector.detectChanges({ previousClaims: [prev], newClaims: [next] });
+    expect(res.changes).toHaveLength(1);
+    expect(res.changes[0]?.changeField).toBe("duration");
+    expect(res.changes[0]?.previousValue).toBe("7 calendar days");
+    expect(res.changes[0]?.newValue).toBe("14 calendar days");
+  });
+
+  it("7. Genuine informational-to-mandatory change is detected", async () => {
+    const detector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 10000,
+      maxOutputTokens: 1024,
+    });
+    const prev = makeClaimDetail({
+      documentId: crypto.randomUUID(),
+      documentFilename: "SOP.docx",
+      category: "informational_statement",
+      claimStatement: "Support agents record the customer refund reason in the ticket.",
+      subject: "Support agents",
+      predicate: "record",
+      objectValue: "customer refund reason",
+      quote: "Support agents record the customer refund reason in the ticket.",
+    });
+    const next = makeClaimDetail({
+      documentId: crypto.randomUUID(),
+      documentFilename: "SOP.docx",
+      category: "requirement",
+      claimStatement: "Support agents must record the customer refund reason in the ticket.",
+      subject: "Support agents",
+      predicate: "must record",
+      objectValue: "customer refund reason",
+      quote: "Support agents must record the customer refund reason in the ticket.",
+    });
+    const res = await detector.detectChanges({ previousClaims: [prev], newClaims: [next] });
+    expect(res.changes).toHaveLength(1);
+    expect(res.changes[0]?.changeField).toBe("obligation");
+    expect(res.changes[0]?.previousValue).toBe("informational");
+    expect(res.changes[0]?.newValue).toBe("mandatory");
+  });
+
+  it("8. Identical source quotation does not produce a false obligation change", async () => {
+    const detector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 10000,
+      maxOutputTokens: 1024,
+    });
+    const sameQuote = "Customers may request a refund with an order reference.";
+    const prev = makeClaimDetail({
+      documentId: crypto.randomUUID(),
+      documentFilename: "Policy.docx",
+      category: "permission",
+      claimStatement: "Customers may request a refund with an order reference.",
+      subject: "Customers",
+      predicate: "may request",
+      objectValue: "a refund",
+      quote: sameQuote,
+    });
+    const next = makeClaimDetail({
+      documentId: crypto.randomUUID(),
+      documentFilename: "Policy.docx",
+      category: "requirement",
+      claimStatement: "Customers must provide an order reference when requesting a refund.",
+      subject: "Customers",
+      predicate: "must provide",
+      objectValue: "an order reference",
+      quote: sameQuote,
+    });
+    const res = await detector.detectChanges({ previousClaims: [prev], newClaims: [next] });
+    expect(res.changes).toHaveLength(0);
+    expect(res.unchangedCount).toBe(1);
+  });
+
+  it("9. Unchanged claims remain unchanged", async () => {
+    const detector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 10000,
+      maxOutputTokens: 1024,
+    });
+    const prev = makeClaimDetail({
+      documentId: crypto.randomUUID(),
+      documentFilename: "Policy.docx",
+      category: "requirement",
+      claimStatement: "Any exception requires approval from a Customer Operations manager.",
+      subject: "Exception",
+      predicate: "requires",
+      objectValue: "approval from a Customer Operations manager",
+      quote: "Any exception requires approval from a Customer Operations manager.",
+    });
+    const next = makeClaimDetail({
+      documentId: crypto.randomUUID(),
+      documentFilename: "Policy.docx",
+      category: "requirement",
+      claimStatement: "Any exception requires approval from a Customer Operations manager.",
+      subject: "Exception",
+      predicate: "requires",
+      objectValue: "approval from a Customer Operations manager",
+      quote: "Any exception requires approval from a Customer Operations manager.",
+    });
+    const res = await detector.detectChanges({ previousClaims: [prev], newClaims: [next] });
+    expect(res.changes).toHaveLength(0);
+    expect(res.unchangedCount).toBe(1);
+  });
+
+  // 13-16 & 18-21: Impact Classification & Precision
+  it("13-16 & 18-21. Accurately classifies SOP/FAQ outdated rules, indirect policy dependencies, aligned/unaffected content, excludes metadata, deduplicates safely, and separates exceptions", async () => {
+    const detector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 10000,
+      maxOutputTokens: 1024,
+    });
+    const v1DocId = crypto.randomUUID();
+    const v2DocId = crypto.randomUUID();
+    const v1Claim = makeClaimDetail({
+      documentId: v1DocId,
+      documentFilename: "Refund Policy.docx",
+      category: "condition_exception",
+      claimStatement:
+        "Customers are eligible for a refund within the 7-calendar-day refund window.",
+      subject: "Customers",
+      predicate: "are eligible for",
+      objectValue: "refund within 7-calendar-day refund window",
+      quote: "Customers may request a refund within 7 calendar days of the purchase date.",
+    });
+    const v2Claim = makeClaimDetail({
+      documentId: v2DocId,
+      documentFilename: "Refund Policy.docx",
+      category: "requirement",
+      claimStatement: "Customers may request a refund within the 14-calendar-day refund window.",
+      subject: "Customers",
+      predicate: "may request",
+      objectValue: "refund within 14-calendar-day refund window",
+      quote: "Customers may request a refund within 14 calendar days of the purchase date.",
+    });
+    const detected = await detector.detectChanges({
+      previousClaims: [v1Claim],
+      newClaims: [v2Claim],
+    });
+    expect(detected.changes).toHaveLength(1);
+
+    const sopDoc = makeDoc(crypto.randomUUID(), "Support SOP.docx");
+    const faqDoc = makeDoc(crypto.randomUUID(), "Refund FAQ.docx");
+    const alignedDoc = makeDoc(crypto.randomUUID(), "Updated Partner Guide.docx");
+
+    const sopDeadline = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      category: "procedure",
+      claimStatement:
+        "Support staff must determine whether the request was submitted within 7 calendar days of purchase.",
+      subject: "Support staff",
+      predicate: "determine",
+      objectValue: "within 7 calendar days",
+      quote:
+        "Use the purchase date to determine whether the request was submitted within 7 calendar days of purchase.",
+    });
+    const sopDependency = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      category: "requirement",
+      claimStatement:
+        "This SOP implements Customer Refund Policy (POL-REF-001) and must be reviewed upon policy change.",
+      subject: "This SOP",
+      predicate: "implements",
+      objectValue: "Customer Refund Policy (POL-REF-001)",
+      quote:
+        "This procedure implements Customer Refund Policy (POL-REF-001). If the policy changes, this SOP must be reviewed.",
+    });
+    const sopGeneric = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      category: "procedure",
+      claimStatement:
+        "Support agents handle customer refund requests by collecting order reference.",
+      subject: "Support agents",
+      predicate: "handle",
+      objectValue: "customer refund requests",
+      quote: "This SOP explains how Support agents handle customer refund requests.",
+    });
+    const faqDeadline = makeClaimDetail({
+      documentId: faqDoc.id,
+      documentFilename: faqDoc.filename,
+      category: "deadline",
+      claimStatement: "You may request a refund within 7 calendar days of your purchase date.",
+      subject: "Customer",
+      predicate: "may request a refund within",
+      objectValue: "7 calendar days",
+      quote: "You may request a refund within 7 calendar days of your purchase date.",
+    });
+    const faqException = makeClaimDetail({
+      documentId: faqDoc.id,
+      documentFilename: faqDoc.filename,
+      category: "condition_exception",
+      claimStatement:
+        "Exceptions outside the refund window require review and approval by a Customer Operations manager.",
+      subject: "Customer Operations manager",
+      predicate: "requires",
+      objectValue: "approval for refund exceptions",
+      quote:
+        "You can still contact Support, but any exception requires review and approval by a Customer Operations manager.",
+    });
+    const faqMetadata = makeClaimDetail({
+      documentId: faqDoc.id,
+      documentFilename: faqDoc.filename,
+      category: "informational_statement",
+      claimStatement: "The last updated date of the document is 12 December 2026.",
+      subject: "Document",
+      predicate: "was last updated on",
+      objectValue: "12 December 2026",
+      quote: "12 December 2026",
+    });
+    const alignedClaim = makeClaimDetail({
+      documentId: alignedDoc.id,
+      documentFilename: alignedDoc.filename,
+      category: "deadline",
+      claimStatement: "Customers may request a refund within 14 calendar days of purchase.",
+      subject: "Customers",
+      predicate: "may request",
+      objectValue: "14 calendar days",
+      quote: "Customers may request a refund within 14 calendar days of purchase.",
+    });
+
+    const findings = analyzeOrganizationalImpact({
+      changes: detected.changes,
+      previousClaims: [v1Claim],
+      newClaims: [v2Claim],
+      candidateDocuments: [
+        { document: sopDoc, claims: [sopDeadline, sopDependency, sopGeneric] },
+        { document: faqDoc, claims: [faqDeadline, faqException, faqMetadata] },
+        { document: alignedDoc, claims: [alignedClaim] },
+      ],
+      analysisGeneration: 1,
+    });
+
+    // 13: SOP 7-day deadline -> confirmed_outdated (direct)
+    const fSopDeadline = findings.find((f) => f.affectedClaimId === sopDeadline.claim.id);
+    expect(fSopDeadline?.impactClassification).toBe("confirmed_outdated");
+    expect(fSopDeadline?.relationshipType).toBe("direct");
+
+    // 14: FAQ 7-day deadline -> confirmed_outdated (direct)
+    const fFaqDeadline = findings.find((f) => f.affectedClaimId === faqDeadline.claim.id);
+    expect(fFaqDeadline?.impactClassification).toBe("confirmed_outdated");
+    expect(fFaqDeadline?.relationshipType).toBe("direct");
+
+    // 15: Indirect policy dependency -> potentially_affected (indirect)
+    const fSopDep = findings.find((f) => f.affectedClaimId === sopDependency.claim.id);
+    expect(fSopDep?.impactClassification).toBe("potentially_affected");
+    expect(fSopDep?.relationshipType).toBe("indirect");
+
+    // 16: Related/aligned content -> related_unaffected
+    const fAligned = findings.find((f) => f.affectedClaimId === alignedClaim.claim.id);
+    expect(fAligned?.impactClassification).toBe("related_unaffected");
+    const fSopGeneric = findings.find((f) => f.affectedClaimId === sopGeneric.claim.id);
+    expect(fSopGeneric?.impactClassification).toBe("related_unaffected");
+    expect(fSopGeneric?.severity).toBe("low");
+
+    // 18: Metadata does not generate impact findings
+    expect(findings.find((f) => f.affectedClaimId === faqMetadata.claim.id)).toBeUndefined();
+
+    // 21: Uncertain exception relationship is not promoted to confirmed_outdated
+    const fFaqExc = findings.find((f) => f.affectedClaimId === faqException.claim.id);
+    expect(fFaqExc?.impactClassification).toBe("potentially_affected");
+    expect(fFaqExc?.relationshipType).toBe("uncertain");
+
+    // Heuristic certainty rationale explicitly non-probabilistic
+    expect(fSopDeadline?.confidenceRationale).toMatch(/heuristic certainty score/i);
+  });
+
+  it("19. Deduplication preserves distinct legitimate impacts when one affected claim depends on multiple different policy changes", () => {
+    const docA = makeDoc(crypto.randomUUID(), "Policy A.docx");
+    const docB = makeDoc(crypto.randomUUID(), "Policy B.docx");
+    const sopDoc = makeDoc(crypto.randomUUID(), "Support SOP.docx");
+    const changeClaim1 = crypto.randomUUID();
+    const changeClaim2 = crypto.randomUUID();
+
+    const sopClaim = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      category: "procedure",
+      claimStatement:
+        "Support handles refunds within 7 calendar days and escalates exceptions over $100.",
+      subject: "Support",
+      predicate: "handles",
+      objectValue: "refunds within 7 calendar days",
+      quote: "Support handles refunds within 7 calendar days and escalates exceptions over $100.",
+    });
+
+    const findings = analyzeOrganizationalImpact({
+      changes: [
+        {
+          previousClaimId: crypto.randomUUID(),
+          newClaimId: changeClaim1,
+          changeType: "modified",
+          significance: "high",
+          affectedConcept: "refund eligibility window",
+          changeField: "duration",
+          previousValue: "7 calendar days",
+          newValue: "14 calendar days",
+          direction: "increased",
+          explanation: "Refund window changed from 7 calendar days to 14 calendar days.",
+          previousEvidence: [],
+          newEvidence: [],
+          changeFingerprint: crypto.createHash("sha256").update("change-1").digest("hex"),
+          confidence: 0.96,
+        },
+        {
+          previousClaimId: crypto.randomUUID(),
+          newClaimId: changeClaim2,
+          changeType: "modified",
+          significance: "high",
+          affectedConcept: "refund escalation threshold",
+          changeField: "numeric_value",
+          previousValue: "$100",
+          newValue: "$250",
+          direction: "increased",
+          explanation: "Refund escalation threshold changed from $100 to $250.",
+          previousEvidence: [],
+          newEvidence: [],
+          changeFingerprint: crypto.createHash("sha256").update("change-2").digest("hex"),
+          confidence: 0.94,
+        },
+      ],
+      candidateDocuments: [{ document: sopDoc, claims: [sopClaim] }],
+      previousClaims: [
+        makeClaimDetail({
+          documentId: docA.id,
+          documentFilename: docA.filename,
+          category: "deadline",
+          claimStatement: "7 calendar days",
+          subject: "Refund",
+          predicate: "is",
+          objectValue: "7 calendar days",
+          quote: "7 calendar days",
+        }),
+      ],
+      newClaims: [
+        makeClaimDetail({
+          id: changeClaim1,
+          documentId: docB.id,
+          documentFilename: docB.filename,
+          category: "deadline",
+          claimStatement: "14 calendar days",
+          subject: "Refund",
+          predicate: "is",
+          objectValue: "14 calendar days",
+          quote: "14 calendar days",
+        }),
+        makeClaimDetail({
+          id: changeClaim2,
+          documentId: docB.id,
+          documentFilename: docB.filename,
+          category: "requirement",
+          claimStatement: "Refund exceptions over $250",
+          subject: "Refund",
+          predicate: "requires",
+          objectValue: "$250",
+          quote: "Refund exceptions over $250",
+        }),
+      ],
+      analysisGeneration: 1,
+    });
+
+    // Both distinct policy changes produce separate findings for the same SOP claim
+    expect(findings.filter((f) => f.affectedClaimId === sopClaim.claim.id)).toHaveLength(2);
+    expect(new Set(findings.map((f) => f.findingFingerprint)).size).toBe(2);
+  });
+});
+
+describe.skipIf(!RUN_PG_TESTS)(
+  "Final Hardening Sprint — Temporal Versioning, Filters, Human Review & Tenant Isolation (PostgreSQL)",
+  () => {
+    let dbClient: ReturnType<typeof createDatabaseClient>;
+    const createdOrgIds: string[] = [];
+
+    beforeAll(() => {
+      if (!DATABASE_URL) throw new Error("DATABASE_URL is required");
+      dbClient = createDatabaseClient(DATABASE_URL);
+    });
+
+    afterAll(async () => {
+      for (const orgId of createdOrgIds) {
+        await dbClient.db
+          .delete(changeAnalyses)
+          .where(eq(changeAnalyses.organizationId, orgId))
+          .catch(() => undefined);
+        await dbClient.db
+          .delete(documents)
+          .where(eq(documents.organizationId, orgId))
+          .catch(() => undefined);
+        await dbClient.db
+          .delete(logicalDocuments)
+          .where(eq(logicalDocuments.organizationId, orgId))
+          .catch(() => undefined);
+      }
+      await dbClient.pool.end();
+    });
+
+    it("10-12, 17, 22-25: Enforces temporal supersession, classification filters, persistent approval/rejection, RLS tenant isolation, and repeated-analysis idempotency", async () => {
+      const nonce = crypto.randomUUID().slice(0, 8);
+      const orgA = `org-hard-a-${nonce}`;
+      const orgB = `org-hard-b-${nonce}`;
+      createdOrgIds.push(orgA, orgB);
+
+      const dbProxy = createTenantAwareDatabaseProxy(dbClient.db);
+      const extRepo = new DrizzleExtractionRepository(dbProxy);
+      const kbRepo = new DrizzleKnowledgeRepository(dbProxy, extRepo);
+      const changeRepo = new DrizzleChangeAnalysisRepository(dbProxy);
+      const changeService = new ChangeAnalysisService({
+        repository: changeRepo,
+        changeQueue: { enqueue: () => Promise.resolve(`job-${crypto.randomUUID()}`) },
+        aiMode: "mock",
+        modelName: "gemini-3.5-flash-lite",
+      });
+      const worker = new PolicyChangeAnalysisWorker({
+        repository: changeRepo,
+        changeDetector: new PolicyChangeDetector({
+          mode: "mock",
+          apiKey: "",
+          modelName: "gemini-3.5-flash-lite",
+          timeoutMs: 10000,
+          maxOutputTokens: 1024,
+        }),
+        runInOrgScope: (scopeInput, fn) =>
+          runWithTenantScope(dbClient.db, scopeInput.organizationId ?? orgA, fn),
+        onAnalysisPublished: (ev) =>
+          runWithTenantTransaction(dbClient.db, ev.organizationId, () =>
+            kbRepo.materializeAnalysisKnowledge(ev),
+          ),
+      });
+
+      const seedClean = async (input: {
+        orgId: string;
+        filename: string;
+        logicalId?: string;
+        versionNumber?: number;
+        prevDocId?: string;
+        claimDefs: Array<{
+          category: ClaimCategory;
+          statement: string;
+          subject: string;
+          predicate: string;
+          objectValue: string;
+          quote: string;
+        }>;
+      }) => {
+        const { claimEvidence } = await import("../db/schema.js");
+        return runWithTenantTransaction(dbClient.db, input.orgId, async () => {
+          const docId = crypto.randomUUID();
+          const attemptId = crypto.randomUUID();
+          const runId = crypto.randomUUID();
+          const secId = crypto.randomUUID();
+          const logicalId = input.logicalId ?? crypto.randomUUID();
+
+          if (!input.logicalId) {
+            await dbClient.db.insert(logicalDocuments).values({
+              id: logicalId,
+              organizationId: input.orgId,
+              title: input.filename,
+              currentDocumentId: docId,
+            });
+          } else {
+            await dbClient.db
+              .update(logicalDocuments)
+              .set({ currentDocumentId: docId, updatedAt: new Date() })
+              .where(eq(logicalDocuments.id, logicalId));
+          }
+
+          await dbClient.db.insert(documents).values({
+            id: docId,
+            organizationId: input.orgId,
+            filename: input.filename,
+            mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            sizeBytes: 512,
+            storageKey: `hard-${docId}`,
+            contentHash: crypto.createHash("sha256").update(docId).digest("hex"),
+            status: "parsed",
+            parseGeneration: 1,
+            extractionGeneration: 1,
+            logicalDocumentId: logicalId,
+            versionNumber: input.versionNumber ?? 1,
+            previousVersionId: input.prevDocId ?? null,
+          });
+
+          await dbClient.db.insert(parseAttempts).values({
+            id: attemptId,
+            documentId: docId,
+            jobGeneration: 1,
+            attemptNumber: 1,
+            executionStatus: "succeeded",
+            isPublished: true,
+          });
+
+          const sectionText = input.claimDefs.map((c) => c.quote).join(" ");
+          await dbClient.db.insert(documentSections).values({
+            id: secId,
+            documentId: docId,
+            parseAttemptId: attemptId,
+            ordinal: 0,
+            heading: "Refund Policy",
+            headingLevel: 1,
+            sectionPath: ["Refund Policy"],
+            pageNo: 1,
+            pageEnd: 1,
+            content: sectionText,
+            contentHash: crypto.createHash("sha256").update(sectionText).digest("hex"),
+            anchor: {
+              kind: "pdf_bbox",
+              pageNo: 1,
+              bbox: null,
+              charspan: null,
+              doclingItemRef: null,
+              sectionPath: ["Refund Policy"],
+            },
+          });
+
+          await dbClient.db.insert(extractionRuns).values({
+            id: runId,
+            documentId: docId,
+            parseAttemptId: attemptId,
+            sectionsSignature: crypto.createHash("sha256").update(sectionText).digest("hex"),
+            jobGeneration: 1,
+            attemptNumber: 1,
+            aiMode: "mock",
+            modelName: "gemini-3.5-flash-lite",
+            executionStatus: "succeeded",
+            isPublished: true,
+          });
+
+          await dbClient.db
+            .update(documents)
+            .set({ activeParseAttemptId: attemptId, activeExtractionRunId: runId })
+            .where(eq(documents.id, docId));
+
+          const claimIds: string[] = [];
+          let offset = 0;
+          for (const cd of input.claimDefs) {
+            const claimId = crypto.randomUUID();
+            claimIds.push(claimId);
+            await dbClient.db.insert(claims).values({
+              id: claimId,
+              organizationId: input.orgId,
+              documentId: docId,
+              parseAttemptId: attemptId,
+              extractionRunId: runId,
+              category: cd.category,
+              claimStatement: cd.statement,
+              subject: cd.subject,
+              predicate: cd.predicate,
+              objectValue: cd.objectValue,
+              conditions: [],
+              claimFingerprint: crypto.createHash("sha256").update(claimId).digest("hex"),
+              validationStatus: "accepted",
+              reviewStatus: "proposed",
+              isActive: true,
+              temporalStatus: "current",
+            });
+            await dbClient.db.insert(claimEvidence).values({
+              documentId: docId,
+              claimId,
+              sectionId: secId,
+              verbatimQuote: cd.quote,
+              quoteHash: crypto.createHash("sha256").update(cd.quote).digest("hex"),
+              matchType: "exact",
+              charStart: offset,
+              charEnd: offset + cd.quote.length,
+              pageNo: 1,
+              anchor: {
+                kind: "pdf_bbox",
+                pageNo: 1,
+                bbox: null,
+                charspan: null,
+                doclingItemRef: null,
+                sectionPath: ["Refund Policy"],
+              },
+            });
+            offset += cd.quote.length + 1;
+          }
+          return { docId, logicalId, claimIds };
+        });
+      };
+
+      const v1 = await seedClean({
+        orgId: orgA,
+        filename: "Refund Policy.docx",
+        claimDefs: [
+          {
+            category: "condition_exception",
+            statement: "Customers may request a refund within 7 calendar days of purchase.",
+            subject: "Customers",
+            predicate: "may request",
+            objectValue: "refund within 7-calendar-day window",
+            quote: "Customers may request a refund within 7 calendar days of the purchase date.",
+          },
+          {
+            category: "prohibition",
+            statement: "Support agents must not promise an exception before approval.",
+            subject: "Support agents",
+            predicate: "must not promise",
+            objectValue: "an exception before approval",
+            quote: "Support agents must not promise an exception before approval.",
+          },
+        ],
+      });
+
+      const v2 = await seedClean({
+        orgId: orgA,
+        filename: "Refund Policy.docx",
+        logicalId: v1.logicalId,
+        versionNumber: 2,
+        prevDocId: v1.docId,
+        claimDefs: [
+          {
+            category: "requirement",
+            statement: "Customers may request a refund within 14 calendar days of purchase.",
+            subject: "Customers",
+            predicate: "may request",
+            objectValue: "refund within 14-calendar-day window",
+            quote: "Customers may request a refund within 14 calendar days of the purchase date.",
+          },
+          {
+            category: "prohibition",
+            statement: "Support agents must not promise an exception before approval.",
+            subject: "Support agents",
+            predicate: "must not promise",
+            objectValue: "an exception before approval",
+            quote: "Support agents must not promise an exception before approval.",
+          },
+        ],
+      });
+
+      const sop = await seedClean({
+        orgId: orgA,
+        filename: "Support SOP.docx",
+        claimDefs: [
+          {
+            category: "procedure",
+            statement:
+              "Support staff must check whether the request was submitted within 7 calendar days of purchase.",
+            subject: "Support staff",
+            predicate: "must check",
+            objectValue: "within 7 calendar days",
+            quote:
+              "Use the purchase date to determine whether the request was submitted within 7 calendar days of purchase.",
+          },
+        ],
+      });
+
+      const faq = await seedClean({
+        orgId: orgA,
+        filename: "Refund FAQ.docx",
+        claimDefs: [
+          {
+            category: "deadline",
+            statement: "You may request a refund within 7 calendar days of your purchase date.",
+            subject: "Customer",
+            predicate: "may request a refund within",
+            objectValue: "7 calendar days",
+            quote: "You may request a refund within 7 calendar days of your purchase date.",
+          },
+        ],
+      });
+
+      let currentAuth: AuthContext = {
+        userId: "user-reviewer-a",
+        userEmail: "reviewer-a@tessivra.local",
+        userName: "Reviewer A",
+        reviewerIdentity: "reviewer-a@tessivra.local",
+        organizationId: orgA,
+        organizationName: "Org A",
+        organizationSlug: "org-a",
+        role: "owner",
+      };
+
+      const app = createApp({
+        env: { CORS_ORIGIN: "http://localhost:5173" },
+        checkDatabase: () =>
+          Promise.resolve({
+            connected: true,
+            latencyMs: 1,
+            pgvector: { installed: true, version: "0.8.7", error: null },
+          }),
+        authResolver: () => Promise.resolve(currentAuth),
+        tenantRunner: createDatabaseTenantRunner(dbClient.db),
+        changeService,
+      });
+
+      // Trigger analysis & execute worker
+      const cmp = await request(app)
+        .post("/api/changes/compare")
+        .send({ previousDocumentId: v1.docId, newDocumentId: v2.docId });
+      expect(cmp.status).toBe(202);
+      const analysisId = (cmp.body as { analysis: { id: string } }).analysis.id;
+
+      await worker.processJob({
+        jobId: `job-${analysisId}`,
+        rawPayload: {
+          analysisId,
+          organizationId: orgA,
+          previousDocumentId: v1.docId,
+          newDocumentId: v2.docId,
+          analysisGeneration: 1,
+        },
+        retryCount: 0,
+      });
+
+      // 10-12: Verify temporal supersession on v1, v2 current, and SOP/FAQ downstream current
+      await runWithTenantTransaction(dbClient.db, orgA, async () => {
+        const v1Rows = await dbClient.db
+          .select()
+          .from(claims)
+          .where(eq(claims.documentId, v1.docId));
+        const v2Rows = await dbClient.db
+          .select()
+          .from(claims)
+          .where(eq(claims.documentId, v2.docId));
+        const sopRows = await dbClient.db
+          .select()
+          .from(claims)
+          .where(eq(claims.documentId, sop.docId));
+        const faqRows = await dbClient.db
+          .select()
+          .from(claims)
+          .where(eq(claims.documentId, faq.docId));
+
+        expect(v1Rows.find((r) => r.id === v1.claimIds[0])?.temporalStatus).toBe("superseded");
+        expect(v1Rows.find((r) => r.id === v1.claimIds[1])?.temporalStatus).toBe("historical");
+        expect(v1Rows.every((r) => !r.isActive)).toBe(true);
+        expect(v2Rows.every((r) => r.temporalStatus === "current" && r.isActive)).toBe(true);
+        expect(sopRows.every((r) => r.temporalStatus === "current" && r.isActive)).toBe(true);
+        expect(faqRows.every((r) => r.temporalStatus === "current" && r.isActive)).toBe(true);
+      });
+
+      // 17: Classification filter returns exact confirmed_outdated SOP + FAQ findings
+      const confirmedRes = await request(app).get(
+        `/api/changes/${analysisId}/findings?classification=confirmed_outdated`,
+      );
+      expect(confirmedRes.status).toBe(200);
+      const confirmedItems = (
+        confirmedRes.body as {
+          items: Array<{ id: string; affectedDocumentId: string; impactClassification: string }>;
+        }
+      ).items;
+      expect(confirmedItems).toHaveLength(2);
+      expect(confirmedItems.map((i) => i.affectedDocumentId).sort()).toEqual(
+        [sop.docId, faq.docId].sort(),
+      );
+
+      const potentialRes = await request(app).get(
+        `/api/changes/${analysisId}/findings?classification=potentially_affected`,
+      );
+      expect(potentialRes.status).toBe(200);
+      expect((potentialRes.body as { items: unknown[] }).items).toHaveLength(0);
+
+      // 22-23: Approve first finding and reject second finding; verify persistence & reviewer metadata
+      const f1Id = confirmedItems[0]?.id ?? "";
+      const f2Id = confirmedItems[1]?.id ?? "";
+
+      const appRes = await request(app)
+        .post(`/api/impact-findings/${f1Id}/approve`)
+        .send({ note: "Verified SOP needs 14-day update", idempotencyKey: "k-app-1" });
+      expect(appRes.status).toBe(200);
+
+      const rejRes = await request(app)
+        .post(`/api/impact-findings/${f2Id}/reject`)
+        .send({ note: "FAQ handled separately", idempotencyKey: "k-rej-1" });
+      expect(rejRes.status).toBe(200);
+
+      const refetchApproved = await request(app).get(
+        `/api/changes/${analysisId}/findings?reviewStatus=approved`,
+      );
+      expect(
+        (refetchApproved.body as { items: Array<{ id: string; reviewedBy: string }> }).items[0],
+      ).toMatchObject({
+        id: f1Id,
+        reviewedBy: "reviewer-a@tessivra.local",
+      });
+
+      await runWithTenantTransaction(dbClient.db, orgA, async () => {
+        const decisions = await dbClient.db
+          .select()
+          .from(impactReviewDecisions)
+          .where(
+            and(
+              eq(impactReviewDecisions.organizationId, orgA),
+              eq(impactReviewDecisions.findingId, f2Id),
+            ),
+          );
+        expect(decisions).toHaveLength(1);
+        expect(decisions[0]?.decisionNote).toBe("FAQ handled separately");
+        expect(decisions[0]?.reviewerIdentity).toBe("reviewer-a@tessivra.local");
+      });
+
+      // 24: Tenant isolation (Org B cannot access Org A analysis or findings)
+      currentAuth = {
+        userId: "user-b",
+        userEmail: "user-b@tessivra.local",
+        userName: "User B",
+        reviewerIdentity: "user-b@tessivra.local",
+        organizationId: orgB,
+        organizationName: "Org B",
+        organizationSlug: "org-b",
+        role: "owner",
+      };
+      const crossTenantAnalysis = await request(app).get(`/api/changes/${analysisId}`);
+      expect(crossTenantAnalysis.status).toBe(404);
+      const crossTenantApprove = await request(app)
+        .post(`/api/impact-findings/${f1Id}/approve`)
+        .send({ note: "unauthorized" });
+      expect(crossTenantApprove.status).toBe(404);
+
+      // 25: Repeated analysis without force is idempotent (skipped=true, no duplicate findings)
+      currentAuth = {
+        userId: "user-reviewer-a",
+        userEmail: "reviewer-a@tessivra.local",
+        userName: "Reviewer A",
+        reviewerIdentity: "reviewer-a@tessivra.local",
+        organizationId: orgA,
+        organizationName: "Org A",
+        organizationSlug: "org-a",
+        role: "owner",
+      };
+      const repeatCmp = await request(app)
+        .post("/api/changes/compare")
+        .send({ previousDocumentId: v1.docId, newDocumentId: v2.docId });
+      expect(repeatCmp.status).toBe(200);
+      expect((repeatCmp.body as { skipped: boolean }).skipped).toBe(true);
+
+      await runWithTenantTransaction(dbClient.db, orgA, async () => {
+        const allFindings = await dbClient.db
+          .select()
+          .from(impactFindings)
+          .where(eq(impactFindings.analysisId, analysisId));
+        expect(allFindings).toHaveLength(2);
+      });
+    }, 30_000);
+  },
+);
