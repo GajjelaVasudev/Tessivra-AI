@@ -652,6 +652,22 @@ export class DrizzleKnowledgeRepository {
         }
       }
 
+      // Transition any remaining unchanged v1 claims on the superseded document version to historical
+      await tx
+        .update(claims)
+        .set({
+          temporalStatus: "historical",
+          validUntil: now,
+          isActive: false,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(claims.documentId, input.previousDocumentId),
+            eq(claims.temporalStatus, "current"),
+          ),
+        );
+
       // 3. Active cross-document contradictions (always start in `proposed` status)
       for (const contra of input.contradictions) {
         const evSnap = contra.sourceEvidence[0] ?? contra.targetEvidence[0];
