@@ -228,6 +228,43 @@ const EnvSchema = z
           "GOOGLE_OAUTH_STATE_SECRET must be explicitly configured (>=32 chars) in production when Google OAuth is enabled",
       });
     }
+    const hasGithubAppId = data.GITHUB_APP_ID.length > 0;
+    const hasGithubSlug = data.GITHUB_APP_SLUG.length > 0;
+    const hasGithubKey = data.GITHUB_APP_PRIVATE_KEY.length > 0;
+    if (
+      (hasGithubAppId || hasGithubSlug || hasGithubKey) &&
+      !(hasGithubAppId && hasGithubSlug && hasGithubKey)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: [
+          !hasGithubAppId
+            ? "GITHUB_APP_ID"
+            : !hasGithubSlug
+              ? "GITHUB_APP_SLUG"
+              : "GITHUB_APP_PRIVATE_KEY",
+        ],
+        message: "GITHUB_APP_ID, GITHUB_APP_SLUG, and GITHUB_APP_PRIVATE_KEY must be set together",
+      });
+    }
+    if (data.NODE_ENV === "production" && hasGithubAppId) {
+      if (data.GITHUB_STATE_SECRET.length < 32) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["GITHUB_STATE_SECRET"],
+          message:
+            "GITHUB_STATE_SECRET must be explicitly configured (>=32 chars) in production when GitHub App is enabled",
+        });
+      }
+      if (data.GITHUB_WEBHOOK_SECRET.length < 16) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["GITHUB_WEBHOOK_SECRET"],
+          message:
+            "GITHUB_WEBHOOK_SECRET must be configured in production when GitHub App is enabled",
+        });
+      }
+    }
   });
 
 export type AppEnv = z.infer<typeof EnvSchema> & {

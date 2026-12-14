@@ -4,6 +4,8 @@ import {
   GitHubAppAuthService,
   verifyGitHubWebhookSignature,
 } from "../integrations/github/app-auth.js";
+import type { NormalizedEventInboxService } from "../integrations/event-inbox.js";
+import { GitHubIntegrationService } from "../services/github-integration-service.js";
 import {
   HttpGitHubApiClient,
   isDocumentationPathAllowed,
@@ -326,6 +328,7 @@ describe("GitHub Connector — Sync, Provenance, Webhooks & Retries", () => {
     expect(result.itemsIngested).toBe(6);
     expect(result.itemsFailed).toBe(0);
     expect(result.nextCheckpoints).toHaveLength(1);
+    expect(result.nextCheckpoints[0]?.scopeKey).toBe("default");
 
     const readme = ingested.find(
       (r) => r.externalResourceId === "github://acme-org/policies/README.md",
@@ -535,5 +538,90 @@ describe("GitHub Connector — Sync, Provenance, Webhooks & Retries", () => {
     const resp = await client.listInstallationRepositories("999", 1, 10);
     expect(resp.repositories).toEqual([]);
     expect(calls).toBe(2);
+  });
+
+  it("enforces cross-tenant installation ownership conflict and RLS-safe webhook resolution", async () => {
+    const auth = makeAuthService();
+    const client = makeMockClient();
+    const connector = new GitHubConnector({ auth, client });
+
+    const updateHealthSpy = vi.fn().mockResolvedValue(undefined);
+    const ingestEventSpy = vi.fn().mockResolvedValue({
+      event: { id: "evt-1" },
+      accepted: true,
+      duplicate: false,
+    });
+    const createSyncRunSpy = vi.fn().mockResolvedValue({ id: "run-1" });
+    const enqueueSpy = vi.fn().mockResolvedValue("boss-job-1");
+
+    const service = new GitHubIntegrationService({
+      db: {} as never,
+      repository: {
+        listConnections: vi.fn().mockResolvedValue([]),
+        updateConnectionHealth: updateHealthSpy,
+        createSyncRun: createSyncRunSpy,
+        listSyncRuns: vi.fn().mockResolvedValue([]),
+      } as never,
+      inboxService: {
+        receiveNormalizedEvent: ingestEventSpy,
+      } as unknown as NormalizedEventInboxService,
+      queue: { enqueue: enqueueSpy },
+      auth,
+      client,
+      connector,
+      webhookSecret: TEST_WEBHOOK_SECRET,
+      resolveInstallationOwner: vi.fn().mockResolvedValue({
+        organizationId: "org-victim",
+        connectionId: "conn-victim",
+      }),
+    });
+
+    // Attacker in org-attacker tries to claim installation 999 belonging to org-victim
+    const attackerState = auth.createSignedInstallState({
+      organizationId: "org-attacker",
+      userId: "user-attacker",
+    });
+    await expect(
+      service.handleInstallCallback({
+        installationId: "999",
+        state: attackerState,
+      }),
+    ).rejects.toThrow(/already connected to another organization/i);
+
+    // Webhook resolves org-victim via resolveInstallationOwner and runs inside runInOrgScope
+    const scopeCalls: string[] = [];
+    const delBody = Buffer.from(
+      JSON.stringify({ action: "deleted", installation: { id: 999 } }),
+      "utf8",
+    );
+    const webhookRes = await service.handleWebhook({
+      headers: {
+        "x-github-event": "installation",
+        "x-github-delivery": "deliv-rls-1",
+        "x-hub-signature-256": signWebhook(delBody),
+      },
+      rawBody: delBody,
+      runInOrgScope: async (orgId, fn) => {
+        scopeCalls.push(orgId);
+        return fn();
+      },
+    });
+
+    expect(webhookRes.accepted).toBe(true);
+    expect(scopeCalls).toEqual(["org-victim", "org-victim"]);
+    expect(updateHealthSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "conn-victim",
+        organizationId: "org-victim",
+        status: "revoked",
+      }),
+    );
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobType: "event_processing",
+        organizationId: "org-victim",
+        connectionId: "conn-victim",
+      }),
+    );
   });
 });

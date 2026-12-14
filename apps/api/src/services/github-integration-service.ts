@@ -25,6 +25,21 @@ import type { GitHubConnector } from "../integrations/github/connector.js";
 import type { IntegrationQueue } from "../jobs/integration-queue.js";
 import { AppError } from "../middleware/error-handler.js";
 
+export interface GitHubSyncRunSummaryDto {
+  id: string;
+  syncMode: string;
+  status: string;
+  itemsSeen: number;
+  itemsIngested: number;
+  itemsSkipped: number;
+  itemsFailed: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+}
+
 export interface GitHubConnectionDto {
   id: string;
   organizationId: string;
@@ -38,6 +53,7 @@ export interface GitHubConnectionDto {
   lastErrorMessage: string | null;
   createdAt: string;
   updatedAt: string;
+  recentRuns?: GitHubSyncRunSummaryDto[];
 }
 
 export interface GitHubReadinessDto {
@@ -72,7 +88,10 @@ export const UpdateGitHubRepositoriesSchema = z.object({
 
 export type UpdateGitHubRepositoriesInput = z.infer<typeof UpdateGitHubRepositoriesSchema>;
 
-function toGitHubConnectionDto(row: IntegrationConnectionRow): GitHubConnectionDto {
+function toGitHubConnectionDto(
+  row: IntegrationConnectionRow,
+  recentRuns?: IntegrationSyncRunRow[],
+): GitHubConnectionDto {
   const parsed = GitHubConfigSchema.safeParse(row.configJson);
   const config = parsed.success ? parsed.data : GitHubConfigSchema.parse({});
   return {
@@ -88,7 +107,30 @@ function toGitHubConnectionDto(row: IntegrationConnectionRow): GitHubConnectionD
     lastErrorMessage: row.lastErrorMessage,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    ...(recentRuns
+      ? {
+          recentRuns: recentRuns.map((r) => ({
+            id: r.id,
+            syncMode: r.syncMode,
+            status: r.status,
+            itemsSeen: r.itemsSeen,
+            itemsIngested: r.itemsIngested,
+            itemsSkipped: r.itemsSkipped,
+            itemsFailed: r.itemsFailed,
+            errorCode: r.errorCode,
+            errorMessage: r.errorMessage,
+            startedAt: r.startedAt ? r.startedAt.toISOString() : null,
+            completedAt: r.completedAt ? r.completedAt.toISOString() : null,
+            createdAt: r.createdAt.toISOString(),
+          })),
+        }
+      : {}),
   };
+}
+
+export interface GitHubInstallationOwnerLookup {
+  organizationId: string;
+  connectionId: string;
 }
 
 export class GitHubIntegrationService {
@@ -100,6 +142,9 @@ export class GitHubIntegrationService {
   private readonly client: GitHubApiClient;
   private readonly connector: GitHubConnector;
   private readonly webhookSecret: string;
+  private readonly resolveInstallationOwner?: (
+    installationId: string,
+  ) => Promise<GitHubInstallationOwnerLookup | null>;
 
   constructor(deps: {
     db: AppDatabase;
@@ -110,6 +155,9 @@ export class GitHubIntegrationService {
     client: GitHubApiClient;
     connector: GitHubConnector;
     webhookSecret: string;
+    resolveInstallationOwner?: (
+      installationId: string,
+    ) => Promise<GitHubInstallationOwnerLookup | null>;
   }) {
     this.db = deps.db;
     this.repository = deps.repository;
@@ -119,18 +167,27 @@ export class GitHubIntegrationService {
     this.client = deps.client;
     this.connector = deps.connector;
     this.webhookSecret = deps.webhookSecret;
+    if (deps.resolveInstallationOwner) {
+      this.resolveInstallationOwner = deps.resolveInstallationOwner;
+    }
   }
 
   public async getStatus(organizationId: string): Promise<GitHubReadinessDto> {
     const all = await this.repository.listConnections(organizationId);
     const githubRows = all.filter((c) => c.connectorType === "github");
+    const connections = await Promise.all(
+      githubRows.map(async (row) => {
+        const runs = await this.repository.listSyncRuns(row.id, organizationId, 5);
+        return toGitHubConnectionDto(row, runs);
+      }),
+    );
     return {
       configured: this.auth.isConfigured(),
       webhookConfigured: this.webhookSecret.length > 0,
       appSlug: this.auth.isConfigured() ? this.auth.getAppSlug() : null,
       callbackUrl: this.auth.getCallbackUrl(),
       requiredPermissions: githubDescriptor.oauthScopeNotes?.recommendedMvpScopes ?? [],
-      connections: githubRows.map(toGitHubConnectionDto),
+      connections,
     };
   }
 
@@ -163,6 +220,18 @@ export class GitHubIntegrationService {
     }
     const statePayload = this.auth.verifySignedInstallState(input.state);
     const installation = await this.client.getInstallation(input.installationId);
+
+    // Prevent cross-tenant hijacking if another organization already owns this active installation
+    const existingOwner = this.resolveInstallationOwner
+      ? await this.resolveInstallationOwner(String(installation.id))
+      : await this.lookupInstallationOwnerDefault(String(installation.id));
+    if (existingOwner && existingOwner.organizationId !== statePayload.organizationId) {
+      throw new AppError(
+        409,
+        "GITHUB_INSTALLATION_ALREADY_BOUND",
+        "This GitHub App installation is already connected to another organization.",
+      );
+    }
 
     const exec = async (): Promise<GitHubConnectionDto> => {
       const existing = (await this.repository.listConnections(statePayload.organizationId)).find(
@@ -392,39 +461,32 @@ export class GitHubIntegrationService {
       return { accepted: false, duplicate: false, ignored: true };
     }
 
-    // Resolve tenant strictly from persisted verified GitHub installation mapping
-    const rows = await this.db
-      .select()
-      .from(integrationConnections)
-      .where(
-        and(
-          eq(integrationConnections.connectorType, "github"),
-          eq(integrationConnections.externalAccountId, installationId),
-          ne(integrationConnections.status, "disconnected"),
-        ),
-      )
-      .limit(1);
+    // Resolve tenant strictly from persisted verified GitHub installation mapping (uses privileged
+    // control-plane resolver when running under PostgreSQL FORCE ROW LEVEL SECURITY)
+    const connection = this.resolveInstallationOwner
+      ? await this.resolveInstallationOwner(installationId)
+      : await this.lookupInstallationOwnerDefault(installationId);
 
-    const connection = rows[0];
     if (!connection) {
       return { accepted: false, duplicate: false, ignored: true };
     }
 
-    let normalized;
-    try {
-      normalized = await this.connector.normalizeAndVerifyEvent({
-        headers: normalizedHeaders,
-        rawBody: input.rawBody,
-        secretOrToken: this.webhookSecret,
-        connectionId: connection.id,
-        organizationId: connection.organizationId,
-      });
-    } catch (err: unknown) {
-      if (err instanceof GitHubApiError) {
-        throw new AppError(err.status, err.code, err.message);
+    const normalized = await (() => {
+      try {
+        return this.connector.normalizeAndVerifyEvent({
+          headers: normalizedHeaders,
+          rawBody: input.rawBody,
+          secretOrToken: this.webhookSecret,
+          connectionId: connection.connectionId,
+          organizationId: connection.organizationId,
+        });
+      } catch (err: unknown) {
+        if (err instanceof GitHubApiError) {
+          throw new AppError(err.status, err.code, err.message);
+        }
+        throw err;
       }
-      throw err;
-    }
+    })();
 
     if (!normalized) {
       return { accepted: false, duplicate: false, ignored: true };
@@ -437,7 +499,7 @@ export class GitHubIntegrationService {
 
       if (normalized.eventType === "source.connection_revoked") {
         await this.repository.updateConnectionHealth({
-          id: connection.id,
+          id: connection.connectionId,
           organizationId: connection.organizationId,
           status: "revoked",
           errorCode: "GITHUB_INSTALLATION_DELETED",
@@ -446,7 +508,7 @@ export class GitHubIntegrationService {
         this.auth.invalidateInstallationToken(installationId);
       } else if (normalized.eventType === "source.connection_suspended") {
         await this.repository.updateConnectionHealth({
-          id: connection.id,
+          id: connection.connectionId,
           organizationId: connection.organizationId,
           status: "suspended",
           errorCode: "GITHUB_INSTALLATION_SUSPENDED",
@@ -466,14 +528,14 @@ export class GitHubIntegrationService {
         ? input.runInOrgScope(connection.organizationId, () =>
             this.repository.createSyncRun({
               organizationId: connection.organizationId,
-              connectionId: connection.id,
+              connectionId: connection.connectionId,
               syncMode: "event",
               triggerEventId: received.event.id,
             }),
           )
         : this.repository.createSyncRun({
             organizationId: connection.organizationId,
-            connectionId: connection.id,
+            connectionId: connection.connectionId,
             syncMode: "event",
             triggerEventId: received.event.id,
           }));
@@ -481,7 +543,7 @@ export class GitHubIntegrationService {
       await this.queue.enqueue({
         jobType: "event_processing",
         organizationId: connection.organizationId,
-        connectionId: connection.id,
+        connectionId: connection.connectionId,
         runId: run.id,
         eventId: received.event.id,
       });
@@ -492,6 +554,26 @@ export class GitHubIntegrationService {
       duplicate: received.duplicate,
       eventId: received.event.id,
     };
+  }
+
+  private async lookupInstallationOwnerDefault(
+    installationId: string,
+  ): Promise<GitHubInstallationOwnerLookup | null> {
+    const rows = await this.db
+      .select({
+        organizationId: integrationConnections.organizationId,
+        connectionId: integrationConnections.id,
+      })
+      .from(integrationConnections)
+      .where(
+        and(
+          eq(integrationConnections.connectorType, "github"),
+          eq(integrationConnections.externalAccountId, installationId),
+          ne(integrationConnections.status, "disconnected"),
+        ),
+      )
+      .limit(1);
+    return rows[0] ?? null;
   }
 
   private async requireGitHubConnection(

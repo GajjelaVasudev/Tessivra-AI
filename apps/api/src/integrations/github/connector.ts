@@ -683,7 +683,7 @@ export class GitHubConnector
     }
 
     const nextCheckpoint: SyncCheckpointPayload = {
-      scopeKey: "github:default",
+      scopeKey: "default",
       checkpointType: "cursor",
       cursorState: { repos: nextRepoCursors },
     };

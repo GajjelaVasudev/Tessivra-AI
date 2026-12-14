@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, eq, isNotNull, lt } from "drizzle-orm";
+import { and, eq, isNotNull, lt, ne } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { GeminiKnowledgeExtractor } from "./ai/gemini-extractor.js";
 import { createApp } from "./app.js";
@@ -11,7 +11,7 @@ import { DrizzleDocumentRepository } from "./db/document-repository.js";
 import { DrizzleExtractionRepository } from "./db/extraction-repository.js";
 import { DrizzleIntegrationRepository } from "./db/integration-repository.js";
 import { DrizzleKnowledgeRepository } from "./db/knowledge-repository.js";
-import { documents, integrationCheckpoints } from "./db/schema.js";
+import { documents, integrationCheckpoints, integrationConnections } from "./db/schema.js";
 import {
   createTenantAwareDatabaseProxy,
   runWithTenantScope,
@@ -314,6 +314,23 @@ async function bootstrap(): Promise<void> {
     client: githubApiClient,
     connector: githubConnector,
     webhookSecret: env.GITHUB_WEBHOOK_SECRET,
+    resolveInstallationOwner: async (installationId) => {
+      const rows = await systemDb
+        .select({
+          organizationId: integrationConnections.organizationId,
+          connectionId: integrationConnections.id,
+        })
+        .from(integrationConnections)
+        .where(
+          and(
+            eq(integrationConnections.connectorType, "github"),
+            eq(integrationConnections.externalAccountId, installationId),
+            ne(integrationConnections.status, "disconnected"),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
+    },
   });
 
   const integrationService = new IntegrationService({
