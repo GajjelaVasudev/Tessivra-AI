@@ -635,6 +635,29 @@ describe("Final Hardening Sprint — Extraction, Comparison, Classification & Pr
       quote:
         "You can still contact Support, but any exception requires review and approval by a Customer Operations manager.",
     });
+    const faqPolicyNameRef = makeClaimDetail({
+      documentId: faqDoc.id,
+      documentFilename: faqDoc.filename,
+      category: "informational_statement",
+      claimStatement:
+        "The related policy for customer refunds is Customer Refund Policy (POL-REF-001).",
+      subject: "Customer Refund Policy",
+      predicate: "is referenced as",
+      objectValue: "POL-REF-001",
+      quote: "Customer Refund Policy (POL-REF-001).",
+    });
+    const faqGenericVerify = makeClaimDetail({
+      documentId: faqDoc.id,
+      documentFilename: faqDoc.filename,
+      category: "condition_exception",
+      claimStatement:
+        "Support must verify your purchase and check the applicable refund policy before confirming eligibility, meaning not every purchase is automatically eligible.",
+      subject: "Support",
+      predicate: "verify",
+      objectValue: "purchase and check applicable refund policy",
+      quote:
+        "No. Support will verify your purchase and check the applicable refund policy before confirming eligibility.",
+    });
     const faqMetadata = makeClaimDetail({
       documentId: faqDoc.id,
       documentFilename: faqDoc.filename,
@@ -662,26 +685,42 @@ describe("Final Hardening Sprint — Extraction, Comparison, Classification & Pr
       newClaims: [v2Claim],
       candidateDocuments: [
         { document: sopDoc, claims: [sopDeadline, sopDependency, sopGeneric] },
-        { document: faqDoc, claims: [faqDeadline, faqException, faqMetadata] },
+        {
+          document: faqDoc,
+          claims: [faqDeadline, faqException, faqPolicyNameRef, faqGenericVerify, faqMetadata],
+        },
         { document: alignedDoc, claims: [alignedClaim] },
       ],
       analysisGeneration: 1,
     });
 
-    // 13: SOP 7-day deadline -> confirmed_outdated (direct)
+    // 13: SOP 7-day deadline -> confirmed_outdated (direct, high)
     const fSopDeadline = findings.find((f) => f.affectedClaimId === sopDeadline.claim.id);
     expect(fSopDeadline?.impactClassification).toBe("confirmed_outdated");
     expect(fSopDeadline?.relationshipType).toBe("direct");
+    expect(["high", "critical"]).toContain(fSopDeadline?.severity);
 
-    // 14: FAQ 7-day deadline -> confirmed_outdated (direct)
+    // 14: FAQ 7-day deadline -> confirmed_outdated (direct, high/critical)
     const fFaqDeadline = findings.find((f) => f.affectedClaimId === faqDeadline.claim.id);
     expect(fFaqDeadline?.impactClassification).toBe("confirmed_outdated");
     expect(fFaqDeadline?.relationshipType).toBe("direct");
+    expect(["high", "critical"]).toContain(fFaqDeadline?.severity);
 
-    // 15: Indirect policy dependency -> potentially_affected (indirect)
+    // 15: Explicit SOP policy-review dependency -> potentially_affected (indirect, medium)
     const fSopDep = findings.find((f) => f.affectedClaimId === sopDependency.claim.id);
     expect(fSopDep?.impactClassification).toBe("potentially_affected");
     expect(fSopDep?.relationshipType).toBe("indirect");
+    expect(fSopDep?.severity).toBe("medium");
+
+    // Bare policy-ID cross-reference -> related_unaffected (low)
+    const fFaqPolicyRef = findings.find((f) => f.affectedClaimId === faqPolicyNameRef.claim.id);
+    expect(fFaqPolicyRef?.impactClassification).toBe("related_unaffected");
+    expect(fFaqPolicyRef?.severity).toBe("low");
+
+    // Generic purchase-verification statement (no hardcoded deadline) -> related_unaffected (low)
+    const fFaqVerify = findings.find((f) => f.affectedClaimId === faqGenericVerify.claim.id);
+    expect(fFaqVerify?.impactClassification).toBe("related_unaffected");
+    expect(fFaqVerify?.severity).toBe("low");
 
     // 16: Related/aligned content -> related_unaffected
     const fAligned = findings.find((f) => f.affectedClaimId === alignedClaim.claim.id);
@@ -693,10 +732,11 @@ describe("Final Hardening Sprint — Extraction, Comparison, Classification & Pr
     // 18: Metadata does not generate impact findings
     expect(findings.find((f) => f.affectedClaimId === faqMetadata.claim.id)).toBeUndefined();
 
-    // 21: Uncertain exception relationship is not promoted to confirmed_outdated
+    // 21: Uncertain outside-window exception relationship is not promoted to confirmed_outdated or high severity
     const fFaqExc = findings.find((f) => f.affectedClaimId === faqException.claim.id);
     expect(fFaqExc?.impactClassification).toBe("potentially_affected");
     expect(fFaqExc?.relationshipType).toBe("uncertain");
+    expect(["low", "medium"]).toContain(fFaqExc?.severity);
 
     // Heuristic certainty rationale explicitly non-probabilistic
     expect(fSopDeadline?.confidenceRationale).toMatch(/heuristic certainty score/i);

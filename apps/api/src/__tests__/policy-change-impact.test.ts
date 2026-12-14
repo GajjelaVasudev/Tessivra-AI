@@ -1843,7 +1843,8 @@ describe("Policy change detection, organizational impact, versioning & review AP
     expect(exceptionFinding?.relationshipType).toBe("uncertain");
     expect(exceptionFinding?.confidenceFactors.exceptionCompatible).toBe(false);
     expect(exceptionFinding?.confidence).toBeLessThan(0.5);
-    expect(exceptionFinding?.severity).toBe("high");
+    // Uncertain exception relationship must not be promoted to high severity solely from source deadline_shift
+    expect(["low", "medium"]).toContain(exceptionFinding?.severity);
 
     // Test human review concurrency, idempotencyKey, invalid transition, and HTTP /api/impact-findings filters
     const memRepo = new InMemoryChangeRepository();

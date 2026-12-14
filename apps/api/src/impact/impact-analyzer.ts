@@ -110,7 +110,7 @@ const METADATA_OR_DISCLAIMER_CLAIM_PATTERN =
   /\b(?:fictional\s+sample\s+content|not\s+a\s+real\s+(?:company\s+)?policy|for\s+testing\s+purposes)\b|^(?:document\s+ownership\s+is\s+assigned\s+to|the\s+(?:owner|author|last\s+updated\s+date|effective\s+date)\s+of\s+(?:the\s+)?(?:document|policy|sop|standard\s+operating\s+procedure|procedure|faq)\b|document\s+was\s+last\s+updated\s+on\b|(?:customer\s+refund\s+policy|support\s+standard\s+operating\s+procedure)\s+(?:is\s+owned\s+by|has\s+effective\s+date|is\s+designated\s+as)\b)/i;
 
 const EXPLICIT_POLICY_DEPENDENCY_PATTERN =
-  /\b(?:implements|governed\s+by|pursuant\s+to|in\s+accordance\s+with|reviewed\s+(?:if|when|upon)\s+(?:the\s+)?policy\s+changes|pol-[a-z0-9-]+)\b/i;
+  /\b(?:implements|governed\s+by|pursuant\s+to|in\s+accordance\s+with|depends\s+on|must\s+be\s+reviewed\s+(?:if|when|upon)|reviewed\s+(?:if|when|upon)\s+(?:the\s+)?(?:[\w\s()-]{0,40}?)policy\s+changes?)\b/i;
 
 const EXPLICIT_EXCEPTION_CARVEOUT_PATTERN =
   /\b(?:exception|outside\s+the\s+.*window|non-?refundable|manager\s+approval|unless|except|carve-?out)\b/i;
@@ -340,6 +340,7 @@ function computeDeterministicConfidence(factors: ConfidenceFactorsSnapshot): {
 
 function computeIndependentSeverity(input: {
   impactClassification: ImpactClassification;
+  relationshipType: ImpactRelationshipType;
   impactCategory: ImpactCategory;
   changeSignificance: DetectedClaimChange["significance"];
   affectedClaim: ClaimDetailRecord;
@@ -351,7 +352,7 @@ function computeIndependentSeverity(input: {
     return {
       severity: "low",
       rationale:
-        "Low consequence severity: target document already aligns with the revised rule; no urgent operational remediation required.",
+        "Low consequence severity: target document already aligns with or is not materially altered by the revised rule; no urgent operational remediation required.",
     };
   }
 
@@ -378,33 +379,38 @@ function computeIndependentSeverity(input: {
 
   if (
     input.impactClassification === "confirmed_outdated" ||
-    (input.changeSignificance === "high" &&
-      isExternalObligation &&
-      input.impactCategory === "deadline_shift") ||
-    isProhibitionOrPenalty
+    (input.relationshipType === "direct" && isProhibitionOrPenalty)
   ) {
     return {
       severity: "high",
       rationale: `High consequence severity: ${
         input.impactClassification === "confirmed_outdated"
           ? "confirmed stale value"
-          : "high-significance rule impact"
+          : "direct prohibition/penalty impact"
       } in "${input.affectedClaim.documentFilename}" affecting active ${input.affectedTeamsCount > 0 ? "team/customer workflows" : "obligations"}.`,
     };
   }
 
-  if (input.changeSignificance === "medium" || input.affectedTeamsCount > 0) {
+  if (input.relationshipType === "indirect") {
     return {
       severity: "medium",
       rationale:
-        "Medium consequence severity: potentially affected procedure or scoped obligation requires human verification.",
+        "Medium consequence severity: explicit indirect policy dependency requires review without confirmed stale threshold conflict.",
+    };
+  }
+
+  if (input.relationshipType === "uncertain" && input.affectedTeamsCount > 0) {
+    return {
+      severity: "medium",
+      rationale:
+        "Medium consequence severity: uncertain exception or scoped workflow dependency involves active team responsibilities and warrants review.",
     };
   }
 
   return {
     severity: "low",
     rationale:
-      "Low consequence severity: minor or indirect informational overlap with limited operational exposure.",
+      "Low consequence severity: indirect or uncertain contextual reference with limited direct operational exposure.",
   };
 }
 
@@ -595,7 +601,7 @@ export function analyzeOrganizationalImpact(input: {
         } else if (
           hasPolicyDependencyRef ||
           hasExceptionReviewCue ||
-          exceptionMismatch ||
+          candHasExplicitException ||
           (claimSig.durations.length > 0 &&
             extractDurationSignals(change.newValue ?? "").length > 0)
         ) {
@@ -672,6 +678,7 @@ export function analyzeOrganizationalImpact(input: {
         const affectedProcesses = [...processSet];
         const { severity, rationale: severityRationale } = computeIndependentSeverity({
           impactClassification,
+          relationshipType,
           impactCategory: classifyImpactCategory({
             change,
             changedClaim: changedClaimRecord,
