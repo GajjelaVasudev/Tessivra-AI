@@ -17,7 +17,7 @@ const ConnectionIdParamsSchema = z.object({
 });
 
 const SyncBodySchema = z.object({
-  mode: z.enum(["initial", "incremental"]).default("initial"),
+  mode: z.enum(["initial", "incremental", "validation"]).default("initial"),
 });
 
 /**
@@ -201,6 +201,34 @@ export function createGitHubIntegrationsRouter(deps: {
           organizationId: auth.organizationId,
           connectionId: params.data.connectionId,
           mode: body.data.mode,
+          ...(tenantRunner
+            ? {
+                runInOrgScope: <T>(fn: () => Promise<T>) => tenantRunner(auth.organizationId, fn),
+              }
+            : {}),
+        });
+        res.status(202).json({ run });
+      })().catch(next);
+    },
+  );
+
+  router.post(
+    "/connections/:connectionId/recover",
+    requirePermission("integration", "manage"),
+    (req, res, next) => {
+      void (async () => {
+        const auth = (req as RequestWithAuth).authContext;
+        if (!auth) {
+          throw new AppError(401, "UNAUTHORIZED", "Authentication required.");
+        }
+        const params = ConnectionIdParamsSchema.safeParse(req.params);
+        if (!params.success) {
+          throw new AppError(400, "INVALID_CONNECTION_ID", "Invalid connection ID.");
+        }
+        const tenantRunner = deps.tenantRunner;
+        const run = await deps.githubService.recoverConnection({
+          organizationId: auth.organizationId,
+          connectionId: params.data.connectionId,
           ...(tenantRunner
             ? {
                 runInOrgScope: <T>(fn: () => Promise<T>) => tenantRunner(auth.organizationId, fn),

@@ -6,6 +6,7 @@ import {
   disconnectGitHubConnection,
   getGitHubStatus,
   listGitHubRepositories,
+  recoverGitHubConnection,
   startGitHubInstallation,
   triggerGitHubSync,
   updateGitHubRepositories,
@@ -14,6 +15,16 @@ import {
   type GitHubRepositorySummary,
   type GitHubSourceType,
 } from "@/lib/github-api";
+
+function isSafeHttpUrl(raw: string | null | undefined): raw is string {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
 
 const ALL_SOURCE_TYPES: Array<{ id: GitHubSourceType; label: string }> = [
   { id: "docs", label: "Documentation (Markdown/TXT)" },
@@ -150,7 +161,7 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
     }
   };
 
-  const handleSync = async (connId: string, mode: "initial" | "incremental") => {
+  const handleSync = async (connId: string, mode: "initial" | "incremental" | "validation") => {
     setBusyId(connId);
     setError(null);
     setNotice(null);
@@ -160,6 +171,21 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
       await loadStatus(undefined, true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to queue GitHub sync.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRecover = async (connId: string) => {
+    setBusyId(connId);
+    setError(null);
+    setNotice(null);
+    try {
+      const { run } = await recoverGitHubConnection(connId);
+      setNotice(`Queued GitHub recovery check (run ${run.id.slice(0, 8)}).`);
+      await loadStatus(undefined, true);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to queue GitHub recovery.");
     } finally {
       setBusyId(null);
     }
@@ -287,6 +313,15 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
                   </Button>
                   <Button
                     variant="outline"
+                    disabled={busyId === conn.id || conn.status !== "active"}
+                    onClick={() => {
+                      void handleSync(conn.id, "validation");
+                    }}
+                  >
+                    Validate GitHub
+                  </Button>
+                  <Button
+                    variant="outline"
                     disabled={
                       busyId === conn.id ||
                       conn.status !== "active" ||
@@ -298,6 +333,20 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
                   >
                     {conn.lastSyncAt ? "Sync incremental" : "Run initial sync"}
                   </Button>
+                  {(conn.lastErrorMessage ||
+                    (conn.recentEvents ?? []).some(
+                      (e) => e.status === "failed" || e.status === "dead_lettered",
+                    )) && (
+                    <Button
+                      variant="outline"
+                      disabled={busyId === conn.id || conn.status === "disconnected"}
+                      onClick={() => {
+                        void handleRecover(conn.id);
+                      }}
+                    >
+                      Recover failed
+                    </Button>
+                  )}
                   {conn.status !== "disconnected" && (
                     <Button
                       variant="outline"
@@ -319,6 +368,22 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
               <span>
                 Last sync: {conn.lastSyncAt ? new Date(conn.lastSyncAt).toLocaleString() : "Never"}
               </span>
+              {conn.checkpointSummary && (
+                <span>
+                  Checkpoint cursors: {String(conn.checkpointSummary.repoCursorCount)} repo(s)
+                </span>
+              )}
+              {conn.resourceCounts && (
+                <span>
+                  Resources: {String(conn.resourceCounts.active)} active
+                  {conn.resourceCounts.deleted > 0
+                    ? ` · ${String(conn.resourceCounts.deleted)} deleted`
+                    : ""}
+                  {conn.resourceCounts.accessLost > 0
+                    ? ` · ${String(conn.resourceCounts.accessLost)} access lost`
+                    : ""}
+                </span>
+              )}
             </div>
 
             {conn.lastErrorMessage && (
@@ -344,45 +409,130 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
                   {hasActiveRun && <span className="ml-2 text-primary">(Sync in progress...)</span>}
                 </p>
                 {conn.recentRuns?.slice(0, 3).map((run) => (
+                  <div key={run.id} className="space-y-0.5 rounded bg-muted/30 px-2 py-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono">
+                        {run.syncMode} · {String(run.itemsSeen)} seen · {String(run.itemsIngested)}{" "}
+                        ingested · {String(run.itemsSkipped)} skipped · {String(run.itemsFailed)}{" "}
+                        failed
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {canManage &&
+                          (run.status === "failed" || run.status === "partial_failure") &&
+                          (run.syncMode === "initial" ||
+                            run.syncMode === "incremental" ||
+                            run.syncMode === "validation") && (
+                            <Button
+                              variant="outline"
+                              className="h-5 px-2 text-[11px]"
+                              onClick={() => {
+                                void handleSync(
+                                  conn.id,
+                                  run.syncMode as "initial" | "incremental" | "validation",
+                                );
+                              }}
+                            >
+                              Retry
+                            </Button>
+                          )}
+                        <Badge
+                          variant={
+                            run.status === "succeeded"
+                              ? "success"
+                              : run.status === "failed"
+                                ? "destructive"
+                                : run.status === "partial_failure"
+                                  ? "warning"
+                                  : "secondary"
+                          }
+                        >
+                          {run.status}
+                        </Badge>
+                      </div>
+                    </div>
+                    {run.errorMessage && (
+                      <p className="text-[11px] text-destructive">
+                        {run.errorCode ? `${run.errorCode}: ` : ""}
+                        {run.errorMessage}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(conn.recentEvents?.length ?? 0) > 0 && (
+              <div className="space-y-1">
+                <p className="font-medium text-muted-foreground">
+                  Recent Webhook &amp; Event Deliveries ({String(conn.recentEvents?.length ?? 0)})
+                </p>
+                {conn.recentEvents?.slice(0, 4).map((ev) => (
                   <div
-                    key={run.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/30 px-2 py-1"
+                    key={ev.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/20 px-2 py-1 text-[11px]"
                   >
-                    <span className="font-mono">
-                      {run.syncMode} · {String(run.itemsSeen)} seen · {String(run.itemsIngested)}{" "}
-                      ingested · {String(run.itemsSkipped)} skipped · {String(run.itemsFailed)}{" "}
-                      failed
+                    <span className="truncate font-mono">
+                      {ev.eventType} · {ev.externalResourceId ?? ev.externalEventId}
                     </span>
                     <div className="flex items-center gap-1.5">
-                      {canManage &&
-                        (run.status === "failed" || run.status === "partial_failure") &&
-                        (run.syncMode === "initial" || run.syncMode === "incremental") && (
-                          <Button
-                            variant="outline"
-                            className="h-5 px-2 text-[11px]"
-                            onClick={() => {
-                              void handleSync(conn.id, run.syncMode as "initial" | "incremental");
-                            }}
-                          >
-                            Retry
-                          </Button>
-                        )}
+                      {ev.errorMessage && (
+                        <span className="text-destructive">{ev.errorMessage}</span>
+                      )}
                       <Badge
                         variant={
-                          run.status === "succeeded"
+                          ev.status === "succeeded"
                             ? "success"
-                            : run.status === "failed"
+                            : ev.status === "failed" || ev.status === "dead_lettered"
                               ? "destructive"
-                              : run.status === "partial_failure"
-                                ? "warning"
-                                : "secondary"
+                              : "secondary"
                         }
                       >
-                        {run.status}
+                        {ev.status}
                       </Badge>
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {(conn.recentResources?.length ?? 0) > 0 && (
+              <div className="space-y-1">
+                <p className="font-medium text-muted-foreground">Synchronized GitHub Resources</p>
+                <div className="max-h-32 space-y-1 overflow-y-auto">
+                  {conn.recentResources?.slice(0, 6).map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded border border-border/70 px-2 py-1 text-[11px]"
+                    >
+                      <span className="truncate font-mono">
+                        {item.externalResourceType}: {item.externalResourceId}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {isSafeHttpUrl(item.canonicalUri) && (
+                          <a
+                            href={item.canonicalUri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-primary underline-offset-2 hover:underline"
+                          >
+                            GitHub
+                          </a>
+                        )}
+                        <Badge
+                          variant={
+                            item.syncState === "active"
+                              ? "success"
+                              : item.syncState === "excluded"
+                                ? "secondary"
+                                : "destructive"
+                          }
+                        >
+                          {item.syncState}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

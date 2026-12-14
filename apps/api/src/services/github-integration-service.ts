@@ -4,7 +4,10 @@ import type { AppDatabase } from "../db/client.js";
 import type { IntegrationRepository } from "../db/integration-repository.js";
 import {
   integrationConnections,
+  type ExternalResourceMappingRow,
+  type IntegrationCheckpointRow,
   type IntegrationConnectionRow,
+  type IntegrationEventRow,
   type IntegrationSyncRunRow,
 } from "../db/integration-schema.js";
 import {
@@ -40,6 +43,41 @@ export interface GitHubSyncRunSummaryDto {
   createdAt: string;
 }
 
+export interface GitHubEventSummaryDto {
+  id: string;
+  eventType: string;
+  externalEventId: string;
+  externalResourceId: string | null;
+  status: string;
+  retryCount: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  receivedAt: string;
+  processedAt: string | null;
+}
+
+export interface GitHubResourceCountsDto {
+  active: number;
+  deleted: number;
+  accessLost: number;
+  excluded: number;
+}
+
+export interface GitHubResourceSummaryDto {
+  id: string;
+  externalResourceId: string;
+  externalResourceType: string;
+  syncState: string;
+  canonicalUri: string | null;
+  lastIngestedAt: string | null;
+}
+
+export interface GitHubCheckpointSummaryDto {
+  scopeKey: string;
+  lastSyncedAt: string | null;
+  repoCursorCount: number;
+}
+
 export interface GitHubConnectionDto {
   id: string;
   organizationId: string;
@@ -54,6 +92,10 @@ export interface GitHubConnectionDto {
   createdAt: string;
   updatedAt: string;
   recentRuns?: GitHubSyncRunSummaryDto[];
+  recentEvents?: GitHubEventSummaryDto[];
+  resourceCounts?: GitHubResourceCountsDto;
+  recentResources?: GitHubResourceSummaryDto[];
+  checkpointSummary?: GitHubCheckpointSummaryDto | null;
 }
 
 export interface GitHubReadinessDto {
@@ -90,10 +132,59 @@ export type UpdateGitHubRepositoriesInput = z.infer<typeof UpdateGitHubRepositor
 
 function toGitHubConnectionDto(
   row: IntegrationConnectionRow,
-  recentRuns?: IntegrationSyncRunRow[],
+  details?: {
+    recentRuns?: IntegrationSyncRunRow[];
+    recentEvents?: IntegrationEventRow[];
+    mappings?: ExternalResourceMappingRow[];
+    checkpoint?: IntegrationCheckpointRow | null;
+  },
 ): GitHubConnectionDto {
   const parsed = GitHubConfigSchema.safeParse(row.configJson);
   const config = parsed.success ? parsed.data : GitHubConfigSchema.parse({});
+  const recentRuns = details?.recentRuns;
+  const recentEvents = details?.recentEvents;
+  const mappings = details?.mappings;
+  const checkpoint = details?.checkpoint;
+
+  let resourceCounts: GitHubResourceCountsDto | undefined;
+  let recentResources: GitHubResourceSummaryDto[] | undefined;
+  if (mappings) {
+    resourceCounts = { active: 0, deleted: 0, accessLost: 0, excluded: 0 };
+    for (const m of mappings) {
+      if (m.syncState === "active") resourceCounts.active += 1;
+      else if (m.syncState === "deleted") resourceCounts.deleted += 1;
+      else if (m.syncState === "access_lost") resourceCounts.accessLost += 1;
+      else if (m.syncState === "excluded") resourceCounts.excluded += 1;
+    }
+    recentResources = mappings.slice(0, 10).map((m) => ({
+      id: m.id,
+      externalResourceId: m.externalResourceId,
+      externalResourceType: m.externalResourceType,
+      syncState: m.syncState,
+      canonicalUri:
+        typeof m.metadataJson.canonicalUri === "string"
+          ? m.metadataJson.canonicalUri
+          : typeof m.metadataJson.htmlUrl === "string"
+            ? m.metadataJson.htmlUrl
+            : null,
+      lastIngestedAt: m.lastIngestedAt ? m.lastIngestedAt.toISOString() : null,
+    }));
+  }
+
+  let checkpointSummary: GitHubCheckpointSummaryDto | null | undefined;
+  if (checkpoint !== undefined) {
+    const reposMap = checkpoint?.cursorState.repos;
+    const repoCursorCount =
+      reposMap && typeof reposMap === "object" ? Object.keys(reposMap).length : 0;
+    checkpointSummary = checkpoint
+      ? {
+          scopeKey: checkpoint.scopeKey,
+          lastSyncedAt: checkpoint.lastSyncedAt ? checkpoint.lastSyncedAt.toISOString() : null,
+          repoCursorCount,
+        }
+      : null;
+  }
+
   return {
     id: row.id,
     organizationId: row.organizationId,
@@ -125,6 +216,25 @@ function toGitHubConnectionDto(
           })),
         }
       : {}),
+    ...(recentEvents
+      ? {
+          recentEvents: recentEvents.map((e) => ({
+            id: e.id,
+            eventType: e.eventType,
+            externalEventId: e.externalEventId,
+            externalResourceId: e.externalResourceId,
+            status: e.status,
+            retryCount: e.retryCount,
+            errorCode: e.errorCode,
+            errorMessage: e.errorMessage,
+            receivedAt: e.receivedAt.toISOString(),
+            processedAt: e.processedAt ? e.processedAt.toISOString() : null,
+          })),
+        }
+      : {}),
+    ...(resourceCounts ? { resourceCounts } : {}),
+    ...(recentResources ? { recentResources } : {}),
+    ...(checkpointSummary !== undefined ? { checkpointSummary } : {}),
   };
 }
 
@@ -177,8 +287,18 @@ export class GitHubIntegrationService {
     const githubRows = all.filter((c) => c.connectorType === "github");
     const connections = await Promise.all(
       githubRows.map(async (row) => {
-        const runs = await this.repository.listSyncRuns(row.id, organizationId, 5);
-        return toGitHubConnectionDto(row, runs);
+        const [runs, events, mappings, checkpoint] = await Promise.all([
+          this.repository.listSyncRuns(row.id, organizationId, 5),
+          this.repository.listEvents({ organizationId, connectionId: row.id, limit: 10 }),
+          this.repository.listResourceMappings(row.id, organizationId, 50),
+          this.repository.getCheckpoint(row.id, "default", organizationId),
+        ]);
+        return toGitHubConnectionDto(row, {
+          recentRuns: runs,
+          recentEvents: events,
+          mappings,
+          checkpoint,
+        });
       }),
     );
     return {
@@ -360,7 +480,7 @@ export class GitHubIntegrationService {
   public async triggerSync(input: {
     organizationId: string;
     connectionId: string;
-    mode: "initial" | "incremental";
+    mode: "initial" | "incremental" | "validation";
     runInOrgScope?: <T>(fn: () => Promise<T>) => Promise<T>;
   }): Promise<IntegrationSyncRunRow> {
     const withScope = async <T>(fn: () => Promise<T>): Promise<T> =>
@@ -382,9 +502,51 @@ export class GitHubIntegrationService {
       });
     });
 
-    const jobType = input.mode === "initial" ? "initial_sync" : "incremental_sync";
+    const jobType =
+      input.mode === "initial"
+        ? "initial_sync"
+        : input.mode === "incremental"
+          ? "incremental_sync"
+          : "connection_validation";
     const jobId = await this.queue.enqueue({
       jobType,
+      organizationId: input.organizationId,
+      connectionId: input.connectionId,
+      runId: run.id,
+    });
+
+    if (jobId) {
+      await withScope(() => this.repository.recordSyncRunJobId(run.id, jobId));
+    }
+    return run;
+  }
+
+  public async recoverConnection(input: {
+    organizationId: string;
+    connectionId: string;
+    runInOrgScope?: <T>(fn: () => Promise<T>) => Promise<T>;
+  }): Promise<IntegrationSyncRunRow> {
+    const withScope = async <T>(fn: () => Promise<T>): Promise<T> =>
+      input.runInOrgScope ? input.runInOrgScope(fn) : fn();
+
+    const run = await withScope(async () => {
+      const conn = await this.requireGitHubConnection(input.organizationId, input.connectionId);
+      if (conn.status === "disconnected") {
+        throw new AppError(
+          409,
+          "GITHUB_CONNECTION_INACTIVE",
+          "Cannot recover a disconnected GitHub connection.",
+        );
+      }
+      return this.repository.createSyncRun({
+        organizationId: input.organizationId,
+        connectionId: conn.id,
+        syncMode: "recovery",
+      });
+    });
+
+    const jobId = await this.queue.enqueue({
+      jobType: "failed_job_recovery",
       organizationId: input.organizationId,
       connectionId: input.connectionId,
       runId: run.id,

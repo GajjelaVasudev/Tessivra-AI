@@ -561,6 +561,9 @@ describe("GitHub Connector — Sync, Provenance, Webhooks & Retries", () => {
         updateConnectionHealth: updateHealthSpy,
         createSyncRun: createSyncRunSpy,
         listSyncRuns: vi.fn().mockResolvedValue([]),
+        listEvents: vi.fn().mockResolvedValue([]),
+        listResourceMappings: vi.fn().mockResolvedValue([]),
+        getCheckpoint: vi.fn().mockResolvedValue(null),
       } as never,
       inboxService: {
         receiveNormalizedEvent: ingestEventSpy,
@@ -621,6 +624,114 @@ describe("GitHub Connector — Sync, Provenance, Webhooks & Retries", () => {
         jobType: "event_processing",
         organizationId: "org-victim",
         connectionId: "conn-victim",
+      }),
+    );
+  });
+
+  it("exposes operational telemetry (events, resources, checkpoints) and queues recovery runs", async () => {
+    const auth = makeAuthService();
+    const client = makeMockClient();
+    const connector = new GitHubConnector({ auth, client });
+    const enqueueSpy = vi.fn().mockResolvedValue("boss-rec-1");
+    const createSyncRunSpy = vi.fn().mockResolvedValue({
+      id: "run-rec-1",
+      syncMode: "recovery",
+      status: "queued",
+    });
+
+    const connRow = {
+      id: "conn-gh-ops",
+      organizationId: "org-1",
+      connectorType: "github",
+      connectionName: "GitHub (acme-org)",
+      externalAccountId: "999",
+      status: "error",
+      grantedScopes: [],
+      configJson: { installationId: "999", selectedRepositories: [] },
+      lastSyncAt: new Date("2026-12-14T00:00:00Z"),
+      lastSyncAttemptAt: new Date("2026-12-14T01:00:00Z"),
+      lastErrorCode: "GITHUB_RATE_LIMITED",
+      lastErrorMessage: "Secondary rate limit hit",
+      createdByUserId: "u-1",
+      disconnectedAt: null,
+      createdAt: new Date("2026-12-13T00:00:00Z"),
+      updatedAt: new Date("2026-12-14T01:00:00Z"),
+    };
+
+    const service = new GitHubIntegrationService({
+      db: {} as never,
+      repository: {
+        listConnections: vi.fn().mockResolvedValue([connRow]),
+        findConnectionById: vi.fn().mockResolvedValue(connRow),
+        listSyncRuns: vi.fn().mockResolvedValue([]),
+        listEvents: vi.fn().mockResolvedValue([
+          {
+            id: "evt-ops-1",
+            eventType: "resource.updated",
+            externalEventId: "github-delivery:deliv-ops-1",
+            externalResourceId: "github://acme-org/policies/pull/42",
+            status: "failed",
+            retryCount: 2,
+            errorCode: "RATE_LIMIT",
+            errorMessage: "Temporary 429",
+            receivedAt: new Date("2026-12-14T01:00:00Z"),
+            processedAt: null,
+          },
+        ]),
+        listResourceMappings: vi.fn().mockResolvedValue([
+          {
+            id: "map-1",
+            externalResourceId: "github://acme-org/policies/README.md",
+            externalResourceType: "repository_doc",
+            syncState: "active",
+            metadataJson: {
+              canonicalUri: "https://github.com/acme-org/policies/blob/main/README.md",
+            },
+            lastIngestedAt: new Date("2026-12-14T00:00:00Z"),
+          },
+          {
+            id: "map-2",
+            externalResourceId: "github://acme-org/policies/old.md",
+            externalResourceType: "repository_doc",
+            syncState: "deleted",
+            metadataJson: {},
+            lastIngestedAt: null,
+          },
+        ]),
+        getCheckpoint: vi.fn().mockResolvedValue({
+          scopeKey: "default",
+          lastSyncedAt: new Date("2026-12-14T00:00:00Z"),
+          cursorState: { repos: { "acme-org/policies": { lastSyncedAt: "2026-12-14T00:00:00Z" } } },
+        }),
+        createSyncRun: createSyncRunSpy,
+        recordSyncRunJobId: vi.fn().mockResolvedValue(undefined),
+      } as never,
+      inboxService: {} as unknown as NormalizedEventInboxService,
+      queue: { enqueue: enqueueSpy },
+      auth,
+      client,
+      connector,
+      webhookSecret: TEST_WEBHOOK_SECRET,
+    });
+
+    const status = await service.getStatus("org-1");
+    expect(status.connections).toHaveLength(1);
+    const conn = status.connections[0];
+    expect(conn?.recentEvents).toHaveLength(1);
+    expect(conn?.recentEvents?.[0]?.status).toBe("failed");
+    expect(conn?.resourceCounts).toEqual({ active: 1, deleted: 1, accessLost: 0, excluded: 0 });
+    expect(conn?.recentResources).toHaveLength(2);
+    expect(conn?.checkpointSummary?.repoCursorCount).toBe(1);
+
+    const recRun = await service.recoverConnection({
+      organizationId: "org-1",
+      connectionId: "conn-gh-ops",
+    });
+    expect(recRun.syncMode).toBe("recovery");
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobType: "failed_job_recovery",
+        connectionId: "conn-gh-ops",
       }),
     );
   });

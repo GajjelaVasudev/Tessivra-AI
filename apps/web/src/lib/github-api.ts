@@ -33,6 +33,41 @@ export interface GitHubSyncRunSummary {
   createdAt: string;
 }
 
+export interface GitHubEventSummary {
+  id: string;
+  eventType: string;
+  externalEventId: string;
+  externalResourceId: string | null;
+  status: string;
+  retryCount: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  receivedAt: string;
+  processedAt: string | null;
+}
+
+export interface GitHubResourceCounts {
+  active: number;
+  deleted: number;
+  accessLost: number;
+  excluded: number;
+}
+
+export interface GitHubResourceSummary {
+  id: string;
+  externalResourceId: string;
+  externalResourceType: string;
+  syncState: string;
+  canonicalUri: string | null;
+  lastIngestedAt: string | null;
+}
+
+export interface GitHubCheckpointSummary {
+  scopeKey: string;
+  lastSyncedAt: string | null;
+  repoCursorCount: number;
+}
+
 export interface GitHubConnectionItem {
   id: string;
   organizationId: string;
@@ -57,6 +92,10 @@ export interface GitHubConnectionItem {
   createdAt: string;
   updatedAt: string;
   recentRuns?: GitHubSyncRunSummary[];
+  recentEvents?: GitHubEventSummary[];
+  resourceCounts?: GitHubResourceCounts;
+  recentResources?: GitHubResourceSummary[];
+  checkpointSummary?: GitHubCheckpointSummary | null;
 }
 
 export interface GitHubIntegrationStatus {
@@ -128,13 +167,24 @@ export function updateGitHubRepositories(
 
 export function triggerGitHubSync(
   connectionId: string,
-  mode: "initial" | "incremental",
+  mode: "initial" | "incremental" | "validation",
 ): Promise<{ run: { id: string; status: string; syncMode: string } }> {
   return githubFetch<{ run: { id: string; status: string; syncMode: string } }>(
     `/api/integrations/github/connections/${encodeURIComponent(connectionId)}/sync`,
     {
       method: "POST",
       body: JSON.stringify({ mode }),
+    },
+  );
+}
+
+export function recoverGitHubConnection(
+  connectionId: string,
+): Promise<{ run: { id: string; status: string; syncMode: string } }> {
+  return githubFetch<{ run: { id: string; status: string; syncMode: string } }>(
+    `/api/integrations/github/connections/${encodeURIComponent(connectionId)}/recover`,
+    {
+      method: "POST",
     },
   );
 }
