@@ -1,0 +1,521 @@
+import { and, eq, ne } from "drizzle-orm";
+import { z } from "zod";
+import type { AppDatabase } from "../db/client.js";
+import type { IntegrationRepository } from "../db/integration-repository.js";
+import {
+  integrationConnections,
+  type IntegrationConnectionRow,
+  type IntegrationSyncRunRow,
+} from "../db/integration-schema.js";
+import {
+  GitHubConfigSchema,
+  githubDescriptor,
+  GitHubRepoSelectionSchema,
+  type GitHubConnectorConfig,
+  type GitHubRepoSelection,
+} from "../integrations/descriptors/github.js";
+import type { NormalizedEventInboxService } from "../integrations/event-inbox.js";
+import {
+  GitHubApiError,
+  verifyGitHubWebhookSignature,
+  type GitHubAppAuthService,
+} from "../integrations/github/app-auth.js";
+import type { GitHubApiClient, GitHubRepositorySummary } from "../integrations/github/client.js";
+import type { GitHubConnector } from "../integrations/github/connector.js";
+import type { IntegrationQueue } from "../jobs/integration-queue.js";
+import { AppError } from "../middleware/error-handler.js";
+
+export interface GitHubConnectionDto {
+  id: string;
+  organizationId: string;
+  connectionName: string;
+  installationId: string | null;
+  status: string;
+  config: GitHubConnectorConfig;
+  lastSyncAt: string | null;
+  lastSyncAttemptAt: string | null;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GitHubReadinessDto {
+  configured: boolean;
+  webhookConfigured: boolean;
+  appSlug: string | null;
+  callbackUrl: string;
+  requiredPermissions: readonly string[];
+  connections: GitHubConnectionDto[];
+}
+
+export const UpdateGitHubRepositoriesSchema = z.object({
+  selectedRepositories: z.array(GitHubRepoSelectionSchema).max(100),
+  sourceTypes: z
+    .array(z.enum(["docs", "pull_requests", "issues", "commits"]))
+    .min(1)
+    .optional(),
+  docExtensions: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(/^\.[a-z0-9]+$/),
+    )
+    .max(20)
+    .optional(),
+  includePaths: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+  excludePaths: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
+  historyWindowDays: z.coerce.number().int().min(1).max(365).optional(),
+});
+
+export type UpdateGitHubRepositoriesInput = z.infer<typeof UpdateGitHubRepositoriesSchema>;
+
+function toGitHubConnectionDto(row: IntegrationConnectionRow): GitHubConnectionDto {
+  const parsed = GitHubConfigSchema.safeParse(row.configJson);
+  const config = parsed.success ? parsed.data : GitHubConfigSchema.parse({});
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    connectionName: row.connectionName,
+    installationId: row.externalAccountId ?? config.installationId ?? null,
+    status: row.status,
+    config,
+    lastSyncAt: row.lastSyncAt ? row.lastSyncAt.toISOString() : null,
+    lastSyncAttemptAt: row.lastSyncAttemptAt ? row.lastSyncAttemptAt.toISOString() : null,
+    lastErrorCode: row.lastErrorCode,
+    lastErrorMessage: row.lastErrorMessage,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+export class GitHubIntegrationService {
+  private readonly db: AppDatabase;
+  private readonly repository: IntegrationRepository;
+  private readonly inboxService: NormalizedEventInboxService;
+  private readonly queue: IntegrationQueue;
+  private readonly auth: GitHubAppAuthService;
+  private readonly client: GitHubApiClient;
+  private readonly connector: GitHubConnector;
+  private readonly webhookSecret: string;
+
+  constructor(deps: {
+    db: AppDatabase;
+    repository: IntegrationRepository;
+    inboxService: NormalizedEventInboxService;
+    queue: IntegrationQueue;
+    auth: GitHubAppAuthService;
+    client: GitHubApiClient;
+    connector: GitHubConnector;
+    webhookSecret: string;
+  }) {
+    this.db = deps.db;
+    this.repository = deps.repository;
+    this.inboxService = deps.inboxService;
+    this.queue = deps.queue;
+    this.auth = deps.auth;
+    this.client = deps.client;
+    this.connector = deps.connector;
+    this.webhookSecret = deps.webhookSecret;
+  }
+
+  public async getStatus(organizationId: string): Promise<GitHubReadinessDto> {
+    const all = await this.repository.listConnections(organizationId);
+    const githubRows = all.filter((c) => c.connectorType === "github");
+    return {
+      configured: this.auth.isConfigured(),
+      webhookConfigured: this.webhookSecret.length > 0,
+      appSlug: this.auth.isConfigured() ? this.auth.getAppSlug() : null,
+      callbackUrl: this.auth.getCallbackUrl(),
+      requiredPermissions: githubDescriptor.oauthScopeNotes?.recommendedMvpScopes ?? [],
+      connections: githubRows.map(toGitHubConnectionDto),
+    };
+  }
+
+  public startInstallation(input: { organizationId: string; userId: string }): {
+    installUrl: string;
+  } {
+    if (!this.auth.isConfigured()) {
+      throw new AppError(
+        503,
+        "GITHUB_NOT_CONFIGURED",
+        "GitHub App environment credentials are not configured on this server.",
+      );
+    }
+    const { installUrl } = this.auth.buildInstallationUrl(input);
+    return { installUrl };
+  }
+
+  /**
+   * Completes the GitHub App installation callback after verifying the HMAC-signed state token
+   * and validating the installation against GitHub's API. Never stores installation access tokens.
+   */
+  public async handleInstallCallback(input: {
+    installationId: string;
+    setupAction?: string;
+    state: string;
+    runInOrgScope?: <T>(orgId: string, fn: () => Promise<T>) => Promise<T>;
+  }): Promise<GitHubConnectionDto> {
+    if (!/^\d+$/.test(input.installationId)) {
+      throw new AppError(400, "GITHUB_INVALID_INSTALLATION_ID", "Invalid GitHub installation ID.");
+    }
+    const statePayload = this.auth.verifySignedInstallState(input.state);
+    const installation = await this.client.getInstallation(input.installationId);
+
+    const exec = async (): Promise<GitHubConnectionDto> => {
+      const existing = (await this.repository.listConnections(statePayload.organizationId)).find(
+        (c) =>
+          c.connectorType === "github" &&
+          c.externalAccountId === String(installation.id) &&
+          c.status !== "disconnected",
+      );
+
+      const initialConfig: GitHubConnectorConfig = GitHubConfigSchema.parse({
+        ...(existing?.configJson ?? {}),
+        installationId: String(installation.id),
+      });
+
+      const status = installation.suspendedAt ? "suspended" : "active";
+      const grantedScopes = Object.entries(installation.permissions).map(([k, v]) => `${k}:${v}`);
+
+      if (existing) {
+        const updated = await this.repository.updateConnectionConfig({
+          id: existing.id,
+          organizationId: statePayload.organizationId,
+          configJson: initialConfig,
+        });
+        await this.repository.updateConnectionHealth({
+          id: existing.id,
+          organizationId: statePayload.organizationId,
+          status,
+          errorCode: installation.suspendedAt ? "GITHUB_SUSPENDED" : null,
+          errorMessage: installation.suspendedAt ? "Installation is suspended on GitHub." : null,
+        });
+        return toGitHubConnectionDto(updated ?? existing);
+      }
+
+      const created = await this.repository.createConnection({
+        organizationId: statePayload.organizationId,
+        connectorType: "github",
+        connectionName: `GitHub (${installation.accountLogin})`.slice(0, 120),
+        externalAccountId: String(installation.id),
+        status,
+        grantedScopes,
+        configJson: initialConfig,
+        createdByUserId: statePayload.userId,
+      });
+
+      return toGitHubConnectionDto(created);
+    };
+
+    if (input.runInOrgScope) {
+      return input.runInOrgScope(statePayload.organizationId, exec);
+    }
+    return exec();
+  }
+
+  public async listAvailableRepositories(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<GitHubRepositorySummary[]> {
+    const conn = await this.requireGitHubConnection(organizationId, connectionId);
+    const installationId = this.requireInstallationId(conn);
+    const repos: GitHubRepositorySummary[] = [];
+    let page = 1;
+    let hasMore = true;
+    while (hasMore && page <= 5) {
+      const resp = await this.client.listInstallationRepositories(installationId, page, 50);
+      repos.push(...resp.repositories);
+      hasMore = resp.hasMore;
+      page += 1;
+    }
+    return repos;
+  }
+
+  public async updateRepositorySelection(
+    organizationId: string,
+    connectionId: string,
+    rawInput: UpdateGitHubRepositoriesInput,
+  ): Promise<GitHubConnectionDto> {
+    const conn = await this.requireGitHubConnection(organizationId, connectionId);
+    const installationId = this.requireInstallationId(conn);
+    const input = UpdateGitHubRepositoriesSchema.parse(rawInput);
+
+    // Security invariant: only allow repositories actually accessible to this GitHub installation
+    const available = await this.listAvailableRepositories(organizationId, connectionId);
+    const availableById = new Map(available.map((r) => [r.id, r]));
+
+    const verifiedRepos: GitHubRepoSelection[] = [];
+    for (const reqRepo of input.selectedRepositories) {
+      const actual = availableById.get(reqRepo.id);
+      if (!actual) {
+        throw new AppError(
+          403,
+          "GITHUB_REPO_NOT_AUTHORIZED",
+          `Repository ${reqRepo.fullName} is not accessible to installation ${installationId}.`,
+        );
+      }
+      verifiedRepos.push({
+        id: actual.id,
+        owner: actual.owner,
+        name: actual.name,
+        fullName: actual.fullName,
+        defaultBranch: actual.defaultBranch,
+        private: actual.private,
+        visibility: actual.visibility,
+      });
+    }
+
+    const current = GitHubConfigSchema.parse(conn.configJson);
+    const mergedConfig = GitHubConfigSchema.parse({
+      ...current,
+      installationId,
+      selectedRepositories: verifiedRepos,
+      ...(input.sourceTypes ? { sourceTypes: input.sourceTypes } : {}),
+      ...(input.docExtensions ? { docExtensions: input.docExtensions } : {}),
+      ...(input.includePaths ? { includePaths: input.includePaths } : {}),
+      ...(input.excludePaths ? { excludePaths: input.excludePaths } : {}),
+      ...(input.historyWindowDays ? { historyWindowDays: input.historyWindowDays } : {}),
+    });
+
+    const updated = await this.repository.updateConnectionConfig({
+      id: conn.id,
+      organizationId,
+      configJson: mergedConfig,
+    });
+    return toGitHubConnectionDto(updated ?? conn);
+  }
+
+  public async triggerSync(input: {
+    organizationId: string;
+    connectionId: string;
+    mode: "initial" | "incremental";
+    runInOrgScope?: <T>(fn: () => Promise<T>) => Promise<T>;
+  }): Promise<IntegrationSyncRunRow> {
+    const withScope = async <T>(fn: () => Promise<T>): Promise<T> =>
+      input.runInOrgScope ? input.runInOrgScope(fn) : fn();
+
+    const run = await withScope(async () => {
+      const conn = await this.requireGitHubConnection(input.organizationId, input.connectionId);
+      if (conn.status === "disconnected" || conn.status === "revoked") {
+        throw new AppError(
+          409,
+          "GITHUB_CONNECTION_INACTIVE",
+          `Cannot sync a ${conn.status} GitHub connection.`,
+        );
+      }
+      return this.repository.createSyncRun({
+        organizationId: input.organizationId,
+        connectionId: conn.id,
+        syncMode: input.mode,
+      });
+    });
+
+    const jobType = input.mode === "initial" ? "initial_sync" : "incremental_sync";
+    const jobId = await this.queue.enqueue({
+      jobType,
+      organizationId: input.organizationId,
+      connectionId: input.connectionId,
+      runId: run.id,
+    });
+
+    if (jobId) {
+      await withScope(() => this.repository.recordSyncRunJobId(run.id, jobId));
+    }
+    return run;
+  }
+
+  public async disconnectConnection(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<GitHubConnectionDto> {
+    const conn = await this.requireGitHubConnection(organizationId, connectionId);
+    await this.connector.disconnect({
+      organizationId,
+      connectionId: conn.id,
+      connectorType: "github",
+      config: conn.configJson,
+    });
+    const updated = await this.repository.disconnectConnection(conn.id, organizationId);
+    return toGitHubConnectionDto(updated ?? conn);
+  }
+
+  /**
+   * Public webhook entry point.
+   * Verifies `X-Hub-Signature-256` against the exact raw body, resolves tenant strictly from the
+   * verified `installation.id` mapping in PostgreSQL, deduplicates via `NormalizedEventInboxService`,
+   * and enqueues asynchronous processing via `pg-boss`.
+   */
+  public async handleWebhook(input: {
+    headers: Record<string, string>;
+    rawBody: Buffer;
+    runInOrgScope?: <T>(orgId: string, fn: () => Promise<T>) => Promise<T>;
+  }): Promise<{ accepted: boolean; duplicate: boolean; ignored?: boolean; eventId?: string }> {
+    if (!this.webhookSecret) {
+      throw new AppError(
+        503,
+        "GITHUB_WEBHOOK_NOT_CONFIGURED",
+        "GitHub webhook secret is not configured.",
+      );
+    }
+
+    const normalizedHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(input.headers)) {
+      normalizedHeaders[k.toLowerCase()] = v;
+    }
+
+    if (
+      !verifyGitHubWebhookSignature({
+        rawBody: input.rawBody,
+        signatureHeader: normalizedHeaders["x-hub-signature-256"],
+        webhookSecret: this.webhookSecret,
+      })
+    ) {
+      throw new AppError(401, "GITHUB_WEBHOOK_INVALID_SIGNATURE", "Invalid webhook signature.");
+    }
+
+    let parsedBody: Record<string, unknown>;
+    try {
+      parsedBody = JSON.parse(input.rawBody.toString("utf8")) as Record<string, unknown>;
+    } catch {
+      throw new AppError(400, "GITHUB_WEBHOOK_INVALID_JSON", "Webhook body is not valid JSON.");
+    }
+
+    const installationObj = parsedBody.installation as { id?: number | string } | undefined;
+    const installationId =
+      typeof installationObj?.id === "number" || typeof installationObj?.id === "string"
+        ? String(installationObj.id)
+        : null;
+    if (!installationId || !/^\d+$/.test(installationId)) {
+      return { accepted: false, duplicate: false, ignored: true };
+    }
+
+    // Resolve tenant strictly from persisted verified GitHub installation mapping
+    const rows = await this.db
+      .select()
+      .from(integrationConnections)
+      .where(
+        and(
+          eq(integrationConnections.connectorType, "github"),
+          eq(integrationConnections.externalAccountId, installationId),
+          ne(integrationConnections.status, "disconnected"),
+        ),
+      )
+      .limit(1);
+
+    const connection = rows[0];
+    if (!connection) {
+      return { accepted: false, duplicate: false, ignored: true };
+    }
+
+    let normalized;
+    try {
+      normalized = await this.connector.normalizeAndVerifyEvent({
+        headers: normalizedHeaders,
+        rawBody: input.rawBody,
+        secretOrToken: this.webhookSecret,
+        connectionId: connection.id,
+        organizationId: connection.organizationId,
+      });
+    } catch (err: unknown) {
+      if (err instanceof GitHubApiError) {
+        throw new AppError(err.status, err.code, err.message);
+      }
+      throw err;
+    }
+
+    if (!normalized) {
+      return { accepted: false, duplicate: false, ignored: true };
+    }
+
+    const persistAndQueue = async () => {
+      const received = await this.inboxService.receiveNormalizedEvent(normalized, {
+        enforceReplayWindow: false,
+      });
+
+      if (normalized.eventType === "source.connection_revoked") {
+        await this.repository.updateConnectionHealth({
+          id: connection.id,
+          organizationId: connection.organizationId,
+          status: "revoked",
+          errorCode: "GITHUB_INSTALLATION_DELETED",
+          errorMessage: "GitHub App installation was removed.",
+        });
+        this.auth.invalidateInstallationToken(installationId);
+      } else if (normalized.eventType === "source.connection_suspended") {
+        await this.repository.updateConnectionHealth({
+          id: connection.id,
+          organizationId: connection.organizationId,
+          status: "suspended",
+          errorCode: "GITHUB_INSTALLATION_SUSPENDED",
+          errorMessage: "GitHub App installation was suspended.",
+        });
+      }
+
+      return received;
+    };
+
+    const received = input.runInOrgScope
+      ? await input.runInOrgScope(connection.organizationId, persistAndQueue)
+      : await persistAndQueue();
+
+    if (received.accepted && !received.duplicate) {
+      const run = await (input.runInOrgScope
+        ? input.runInOrgScope(connection.organizationId, () =>
+            this.repository.createSyncRun({
+              organizationId: connection.organizationId,
+              connectionId: connection.id,
+              syncMode: "event",
+              triggerEventId: received.event.id,
+            }),
+          )
+        : this.repository.createSyncRun({
+            organizationId: connection.organizationId,
+            connectionId: connection.id,
+            syncMode: "event",
+            triggerEventId: received.event.id,
+          }));
+
+      await this.queue.enqueue({
+        jobType: "event_processing",
+        organizationId: connection.organizationId,
+        connectionId: connection.id,
+        runId: run.id,
+        eventId: received.event.id,
+      });
+    }
+
+    return {
+      accepted: received.accepted,
+      duplicate: received.duplicate,
+      eventId: received.event.id,
+    };
+  }
+
+  private async requireGitHubConnection(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<IntegrationConnectionRow> {
+    const conn = await this.repository.findConnectionById(connectionId, organizationId);
+    if (!conn || conn.connectorType !== "github") {
+      throw new AppError(404, "GITHUB_CONNECTION_NOT_FOUND", "GitHub connection not found.");
+    }
+    return conn;
+  }
+
+  private requireInstallationId(conn: IntegrationConnectionRow): string {
+    const id =
+      conn.externalAccountId ??
+      (typeof conn.configJson.installationId === "string" ? conn.configJson.installationId : null);
+    if (!id || !/^\d+$/.test(id)) {
+      throw new AppError(
+        400,
+        "GITHUB_MISSING_INSTALLATION_ID",
+        "GitHub installation ID is missing from this connection.",
+      );
+    }
+    return id;
+  }
+}

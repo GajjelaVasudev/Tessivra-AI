@@ -20,6 +20,9 @@ import {
 import { PolicyChangeDetector } from "./impact/change-detector.js";
 import { CredentialVault } from "./integrations/credentials.js";
 import { NormalizedEventInboxService } from "./integrations/event-inbox.js";
+import { GitHubAppAuthService } from "./integrations/github/app-auth.js";
+import { HttpGitHubApiClient } from "./integrations/github/client.js";
+import { GitHubConnector } from "./integrations/github/connector.js";
 import { DriveV3GoogleClient } from "./integrations/google-drive/client.js";
 import { GoogleDriveConnector } from "./integrations/google-drive/connector.js";
 import { GoogleOAuthService } from "./integrations/google-drive/oauth.js";
@@ -39,6 +42,7 @@ import { HttpDoclingClient } from "./parsing/docling-client.js";
 import { ChangeAnalysisService } from "./services/change-service.js";
 import { DocumentService } from "./services/document-service.js";
 import { ExtractionService } from "./services/extraction-service.js";
+import { GitHubIntegrationService } from "./services/github-integration-service.js";
 import { IntegrationService } from "./services/integration-service.js";
 import { KnowledgeService } from "./services/knowledge-service.js";
 import { LocalFilesystemStorage } from "./storage/local-storage.js";
@@ -258,7 +262,27 @@ async function bootstrap(): Promise<void> {
   const googleDriveClient = new DriveV3GoogleClient();
   const inboxService = new NormalizedEventInboxService({ repository: integrationRepository });
 
+  const githubAuthService = new GitHubAppAuthService({
+    appId: env.GITHUB_APP_ID,
+    appSlug: env.GITHUB_APP_SLUG,
+    privateKeyPem: env.GITHUB_APP_PRIVATE_KEY,
+    callbackUrl: env.GITHUB_APP_CALLBACK_URL,
+    stateSecret: env.GITHUB_STATE_SECRET || derivedStateSecret,
+    apiBaseUrl: env.GITHUB_API_BASE_URL,
+  });
+  const githubApiClient = new HttpGitHubApiClient({
+    auth: githubAuthService,
+    apiBaseUrl: env.GITHUB_API_BASE_URL,
+  });
+  const githubConnector = new GitHubConnector({
+    auth: githubAuthService,
+    client: githubApiClient,
+    maxSyncItems: env.GITHUB_MAX_SYNC_ITEMS,
+    maxFileBytes: env.GITHUB_MAX_FILE_BYTES,
+  });
+
   const connectorRegistry = new ConnectorRegistry();
+  connectorRegistry.register(githubConnector);
   connectorRegistry.register(
     new GoogleDriveConnector({
       driveClient: googleDriveClient,
@@ -280,6 +304,17 @@ async function bootstrap(): Promise<void> {
     }),
   });
   await integrationWorker.registerWithBoss(boss);
+
+  const githubIntegrationService = new GitHubIntegrationService({
+    db: rawAppDb,
+    repository: integrationRepository,
+    inboxService,
+    queue: integrationQueue,
+    auth: githubAuthService,
+    client: githubApiClient,
+    connector: githubConnector,
+    webhookSecret: env.GITHUB_WEBHOOK_SECRET,
+  });
 
   const integrationService = new IntegrationService({
     repository: integrationRepository,
@@ -359,6 +394,7 @@ async function bootstrap(): Promise<void> {
     changeService,
     knowledgeService,
     integrationService,
+    githubIntegrationService,
   });
 
   const server = app.listen(env.PORT, () => {

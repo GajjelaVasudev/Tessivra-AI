@@ -84,6 +84,54 @@ const EnvSchema = z
         }
       }, "GOOGLE_WEBHOOK_BASE_URL must be a valid URL"),
     GOOGLE_DRIVE_MAX_SYNC_FILES: z.coerce.number().int().min(1).max(5000).default(250),
+    GITHUB_APP_ID: z.string().trim().optional().default(""),
+    GITHUB_APP_SLUG: z.string().trim().optional().default(""),
+    GITHUB_APP_PRIVATE_KEY: z.string().trim().optional().default(""),
+    GITHUB_WEBHOOK_SECRET: z.string().trim().optional().default(""),
+    GITHUB_APP_CALLBACK_URL: z
+      .string()
+      .trim()
+      .optional()
+      .default("http://localhost:4000/api/integrations/github/install/callback")
+      .refine((val) => {
+        if (!val) return true;
+        try {
+          const u = new URL(val);
+          return u.protocol === "http:" || u.protocol === "https:";
+        } catch {
+          return false;
+        }
+      }, "GITHUB_APP_CALLBACK_URL must be a valid HTTP or HTTPS URL"),
+    GITHUB_STATE_SECRET: z
+      .string()
+      .trim()
+      .optional()
+      .default("")
+      .refine(
+        (val) => val.length === 0 || val.length >= 32,
+        "GITHUB_STATE_SECRET must be at least 32 characters when provided",
+      ),
+    GITHUB_API_BASE_URL: z
+      .string()
+      .trim()
+      .optional()
+      .default("https://api.github.com")
+      .refine((val) => {
+        if (!val) return true;
+        try {
+          const u = new URL(val);
+          return u.protocol === "https:" || u.protocol === "http:";
+        } catch {
+          return false;
+        }
+      }, "GITHUB_API_BASE_URL must be a valid HTTP or HTTPS URL"),
+    GITHUB_MAX_SYNC_ITEMS: z.coerce.number().int().min(1).max(2000).default(200),
+    GITHUB_MAX_FILE_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1024)
+      .max(5 * 1024 * 1024)
+      .default(1024 * 1024),
     UPLOAD_STORAGE_DIR: z
       .string()
       .trim()

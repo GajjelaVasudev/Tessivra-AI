@@ -15,12 +15,18 @@ import { createSessionContextRouter } from "./routes/auth.js";
 import { createChangesRouter, createImpactFindingsRouter } from "./routes/changes.js";
 import { createClaimsRouter, createExtractionStatusRouter } from "./routes/claims.js";
 import { createDocumentsRouter } from "./routes/documents.js";
+import {
+  createGitHubInstallCallbackRouter,
+  createGitHubIntegrationsRouter,
+  createGitHubWebhookRouter,
+} from "./routes/github-integrations.js";
 import { createHealthRouter } from "./routes/health.js";
 import { createGoogleDriveWebhookRouter, createIntegrationsRouter } from "./routes/integrations.js";
 import { createKnowledgeRouter } from "./routes/knowledge.js";
 import type { ChangeAnalysisService } from "./services/change-service.js";
 import type { DocumentService } from "./services/document-service.js";
 import type { ExtractionService } from "./services/extraction-service.js";
+import type { GitHubIntegrationService } from "./services/github-integration-service.js";
 import type { IntegrationService } from "./services/integration-service.js";
 import type { KnowledgeService } from "./services/knowledge-service.js";
 
@@ -38,6 +44,7 @@ export interface CreateAppDependencies {
   changeService?: ChangeAnalysisService;
   knowledgeService?: KnowledgeService;
   integrationService?: IntegrationService;
+  githubIntegrationService?: GitHubIntegrationService;
 }
 
 export function createApp({
@@ -52,6 +59,7 @@ export function createApp({
   changeService,
   knowledgeService,
   integrationService,
+  githubIntegrationService,
 }: CreateAppDependencies): Express {
   const app = express();
 
@@ -76,6 +84,17 @@ export function createApp({
   // Better Auth requires mounting BEFORE express.json() so it handles raw request streams cleanly
   if (auth) {
     app.all("/api/auth/*splat", toNodeHandler(auth));
+  }
+
+  // GitHub webhook receiver must mount BEFORE express.json() so HMAC-SHA256 verifies exact raw bytes
+  if (githubIntegrationService) {
+    app.use(
+      "/api/integrations/github/webhook",
+      createGitHubWebhookRouter({
+        githubService: githubIntegrationService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
   }
 
   app.use(express.json({ limit: "1mb" }));
@@ -155,6 +174,26 @@ export function createApp({
       authGate,
       createKnowledgeRouter({
         knowledgeService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
+  }
+
+  if (githubIntegrationService) {
+    // Public install callback verified strictly by HMAC-signed state token
+    app.use(
+      "/api/integrations/github/install/callback",
+      createGitHubInstallCallbackRouter({
+        githubService: githubIntegrationService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+        frontendBaseUrl: env.CORS_ORIGIN,
+      }),
+    );
+    app.use(
+      "/api/integrations/github",
+      authGate,
+      createGitHubIntegrationsRouter({
+        githubService: githubIntegrationService,
         ...(tenantRunner ? { tenantRunner } : {}),
       }),
     );
