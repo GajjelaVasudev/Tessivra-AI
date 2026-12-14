@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  disconnectGitHubConnection,
+  getGitHubStatus,
+  listGitHubRepositories,
+  startGitHubInstallation,
+  triggerGitHubSync,
+  updateGitHubRepositories,
+  type GitHubConnectionItem,
+  type GitHubIntegrationStatus,
+  type GitHubRepositorySummary,
+  type GitHubSourceType,
+} from "@/lib/github-api";
+
+const ALL_SOURCE_TYPES: Array<{ id: GitHubSourceType; label: string }> = [
+  { id: "docs", label: "Documentation (Markdown/TXT)" },
+  { id: "pull_requests", label: "Pull Requests" },
+  { id: "issues", label: "Issues" },
+  { id: "commits", label: "Recent Commits" },
+];
+
+export function GitHubIntegrationPanel() {
+  const [status, setStatus] = useState<GitHubIntegrationStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const [editingConnId, setEditingConnId] = useState<string | null>(null);
+  const [availableRepos, setAvailableRepos] = useState<GitHubRepositorySummary[]>([]);
+  const [selectedRepoIds, setSelectedRepoIds] = useState<Set<number>>(new Set());
+  const [selectedSources, setSelectedSources] = useState<Set<GitHubSourceType>>(
+    new Set(["docs", "pull_requests", "issues"]),
+  );
+  const [historyWindowDays, setHistoryWindowDays] = useState(30);
+
+  const loadStatus = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await getGitHubStatus(signal);
+      if (signal?.aborted) return;
+      setStatus(data);
+    } catch (err: unknown) {
+      if (signal?.aborted) return;
+      setError(err instanceof Error ? err.message : "Failed to load GitHub integration status.");
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadStatus(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [loadStatus]);
+
+  const handleConnect = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const { installUrl } = await startGitHubInstallation();
+      window.location.assign(installUrl);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to initiate GitHub App installation.");
+    }
+  };
+
+  const openRepoSelector = async (conn: GitHubConnectionItem) => {
+    setBusyId(conn.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const { repositories } = await listGitHubRepositories(conn.id);
+      setAvailableRepos(repositories);
+      setSelectedRepoIds(new Set(conn.config.selectedRepositories.map((r) => r.id)));
+      setSelectedSources(new Set(conn.config.sourceTypes));
+      setHistoryWindowDays(conn.config.historyWindowDays);
+      setEditingConnId(conn.id);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load installation repositories.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSaveRepos = async (connId: string) => {
+    if (selectedSources.size === 0) {
+      setError("Select at least one content type to synchronize.");
+      return;
+    }
+    setBusyId(connId);
+    setError(null);
+    setNotice(null);
+    try {
+      const chosen = availableRepos
+        .filter((r) => selectedRepoIds.has(r.id))
+        .map((r) => ({
+          id: r.id,
+          owner: r.owner,
+          name: r.name,
+          fullName: r.fullName,
+          defaultBranch: r.defaultBranch,
+          private: r.private,
+          visibility: r.visibility,
+        }));
+      await updateGitHubRepositories(connId, {
+        selectedRepositories: chosen,
+        sourceTypes: Array.from(selectedSources),
+        historyWindowDays,
+      });
+      setEditingConnId(null);
+      setNotice(`Saved ${String(chosen.length)} selected repository(ies).`);
+      await loadStatus();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to save repository selection.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSync = async (connId: string, mode: "initial" | "incremental") => {
+    setBusyId(connId);
+    setError(null);
+    setNotice(null);
+    try {
+      const { run } = await triggerGitHubSync(connId, mode);
+      setNotice(`Queued ${run.syncMode} GitHub sync (run ${run.id.slice(0, 8)}).`);
+      await loadStatus();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to queue GitHub sync.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDisconnect = async (connId: string) => {
+    setBusyId(connId);
+    setError(null);
+    setNotice(null);
+    try {
+      await disconnectGitHubConnection(connId);
+      setNotice("GitHub connection disconnected. Historical knowledge remains preserved.");
+      await loadStatus();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to disconnect GitHub connection.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-base">GitHub App (Read-Only)</CardTitle>
+            <CardDescription>
+              Connect selected repositories to ingest documentation, pull requests, issues, and
+              recent commits into Tessivra&apos;s change-intelligence pipeline.
+            </CardDescription>
+          </div>
+          <div className="flex items-center gap-2">
+            {status && (
+              <Badge variant={status.configured ? "success" : "warning"}>
+                {status.configured ? "Configured" : "Setup required"}
+              </Badge>
+            )}
+            <Button
+              disabled={!status?.configured || loading}
+              onClick={() => {
+                void handleConnect();
+              }}
+            >
+              Connect GitHub
+            </Button>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4 text-xs">
+        {error && (
+          <div className="rounded border border-destructive/40 bg-destructive/10 p-2 text-destructive">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="rounded border border-border bg-muted/40 p-2 text-foreground">
+            {notice}
+          </div>
+        )}
+
+        {status && !status.configured && (
+          <div className="space-y-1 rounded border border-border bg-muted/20 p-3 text-muted-foreground">
+            <p className="font-medium text-foreground">GitHub App credentials not configured</p>
+            <p>
+              Set <code>GITHUB_APP_ID</code>, <code>GITHUB_APP_SLUG</code>,{" "}
+              <code>GITHUB_APP_PRIVATE_KEY</code>, and <code>GITHUB_WEBHOOK_SECRET</code> on the
+              backend server.
+            </p>
+            <p>
+              Callback URL: <code>{status.callbackUrl}</code>
+            </p>
+            <p>
+              Required read-only permissions: {status.requiredPermissions.map((p) => p).join(", ")}
+            </p>
+          </div>
+        )}
+
+        {status && status.connections.length === 0 && status.configured && (
+          <p className="text-muted-foreground">No GitHub App installations connected yet.</p>
+        )}
+
+        {status?.connections.map((conn) => (
+          <div key={conn.id} className="space-y-3 rounded-md border border-border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-foreground">{conn.connectionName}</span>
+                <Badge
+                  variant={
+                    conn.status === "active"
+                      ? "success"
+                      : conn.status === "revoked" || conn.status === "error"
+                        ? "destructive"
+                        : "secondary"
+                  }
+                >
+                  {conn.status}
+                </Badge>
+                {conn.installationId && (
+                  <span className="font-mono text-muted-foreground">
+                    installation #{conn.installationId}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  disabled={busyId === conn.id || conn.status !== "active"}
+                  onClick={() => {
+                    void openRepoSelector(conn);
+                  }}
+                >
+                  Configure repos
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={
+                    busyId === conn.id ||
+                    conn.status !== "active" ||
+                    conn.config.selectedRepositories.length === 0
+                  }
+                  onClick={() => {
+                    void handleSync(conn.id, conn.lastSyncAt ? "incremental" : "initial");
+                  }}
+                >
+                  {conn.lastSyncAt ? "Sync incremental" : "Run initial sync"}
+                </Button>
+                {conn.status !== "disconnected" && (
+                  <Button
+                    variant="outline"
+                    disabled={busyId === conn.id}
+                    onClick={() => {
+                      void handleDisconnect(conn.id);
+                    }}
+                  >
+                    Disconnect
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-4 text-muted-foreground">
+              <span>Selected repos: {String(conn.config.selectedRepositories.length)}</span>
+              <span>Sources: {conn.config.sourceTypes.join(", ")}</span>
+              <span>
+                Last sync: {conn.lastSyncAt ? new Date(conn.lastSyncAt).toLocaleString() : "Never"}
+              </span>
+            </div>
+
+            {conn.lastErrorMessage && (
+              <p className="text-destructive">
+                Last error ({conn.lastErrorCode ?? "unknown"}): {conn.lastErrorMessage}
+              </p>
+            )}
+
+            {conn.config.selectedRepositories.length > 0 && editingConnId !== conn.id && (
+              <div className="flex flex-wrap gap-1.5">
+                {conn.config.selectedRepositories.map((repo) => (
+                  <Badge key={repo.id} variant="secondary">
+                    {repo.fullName} ({repo.visibility}, {repo.defaultBranch})
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {editingConnId === conn.id && (
+              <div className="space-y-3 rounded border border-border bg-muted/10 p-3">
+                <div className="space-y-1">
+                  <p className="font-semibold text-foreground">Select repositories</p>
+                  <div className="max-h-48 space-y-1 overflow-y-auto">
+                    {availableRepos.map((repo) => (
+                      <label key={repo.id} className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedRepoIds.has(repo.id)}
+                          onChange={(e) => {
+                            const next = new Set(selectedRepoIds);
+                            if (e.target.checked) next.add(repo.id);
+                            else next.delete(repo.id);
+                            setSelectedRepoIds(next);
+                          }}
+                        />
+                        <span>{repo.fullName}</span>
+                        <span className="text-muted-foreground">
+                          ({repo.visibility}, {repo.defaultBranch})
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="font-semibold text-foreground">Content types</p>
+                  <div className="flex flex-wrap gap-3">
+                    {ALL_SOURCE_TYPES.map((st) => (
+                      <label key={st.id} className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={selectedSources.has(st.id)}
+                          onChange={(e) => {
+                            const next = new Set(selectedSources);
+                            if (e.target.checked) next.add(st.id);
+                            else next.delete(st.id);
+                            setSelectedSources(next);
+                          }}
+                        />
+                        <span>{st.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="text-muted-foreground" htmlFor={`gh-days-${conn.id}`}>
+                    History window (days):
+                  </label>
+                  <input
+                    id={`gh-days-${conn.id}`}
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={historyWindowDays}
+                    onChange={(e) => {
+                      setHistoryWindowDays(Number(e.target.value) || 30);
+                    }}
+                    className="w-20 rounded border border-border bg-background px-2 py-1"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    disabled={busyId === conn.id}
+                    onClick={() => {
+                      void handleSaveRepos(conn.id);
+                    }}
+                  >
+                    Save selection
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setEditingConnId(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
