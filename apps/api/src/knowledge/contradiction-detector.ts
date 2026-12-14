@@ -34,10 +34,28 @@ const SCOPE_MARKERS: Array<{ pattern: RegExp; key: string }> = [
   { pattern: /\bdigital goods\b|\bdownloadable software\b/i, key: "scope:digital_goods" },
   { pattern: /\bphysical goods\b|\bhardware\b|\bopened electronics\b/i, key: "scope:hardware" },
   { pattern: /\benterprise customers?\b|\bb2b\b/i, key: "scope:enterprise" },
-  { pattern: /\bretail consumers?\b|\bb2c\b/i, key: "scope:retail" },
+  { pattern: /\b(?:retail\s+)?consumers?\b|\bb2c\b/i, key: "scope:retail" },
   { pattern: /\btravel expense\b|\bexpense reports?\b/i, key: "scope:travel_expense" },
   { pattern: /\brefund\b|\breturns?\b/i, key: "scope:refunds" },
 ];
+
+const DISJOINT_SCOPE_FAMILIES: string[][] = [
+  ["scope:marketplace", "scope:inventory"],
+  ["scope:digital_goods", "scope:hardware"],
+  ["scope:enterprise", "scope:retail"],
+  ["scope:travel_expense", "scope:refunds"],
+];
+
+function haveDisjointQualifierScopes(a: Set<string>, b: Set<string>): boolean {
+  for (const family of DISJOINT_SCOPE_FAMILIES) {
+    const aFam = new Set(family.filter((k) => a.has(k)));
+    const bFam = new Set(family.filter((k) => b.has(k)));
+    if (setsHaveNonEmptyDisjointValues(aFam, bFam)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function extractDisjointMarkers(text: string): {
   jurisdictions: Set<string>;
@@ -140,9 +158,19 @@ export function detectActiveContradictions(input: {
       const b = enriched[j];
       if (!a || !b) continue;
 
-      // Avoid spurious self-comparisons or direct versions already tracked by logical supersession
-      if (a.rec.claim.documentId === b.rec.claim.documentId) {
-        continue;
+      const isSameDocument = a.rec.claim.documentId === b.rec.claim.documentId;
+      if (isSameDocument) {
+        // Safeguard: same-document contradiction detection only compares active claims
+        // from distinct sections (never duplicate/compound rules in the same section).
+        const aSectionIds = new Set(a.rec.evidence.map((e) => e.evidence.sectionId));
+        const bSectionIds = new Set(b.rec.evidence.map((e) => e.evidence.sectionId));
+        if (aSectionIds.size === 0 || bSectionIds.size === 0) {
+          continue;
+        }
+        const sharesSection = [...aSectionIds].some((id) => bSectionIds.has(id));
+        if (sharesSection) {
+          continue;
+        }
       }
 
       // Guard 1: Non-overlapping effective date windows -> temporal succession, not contradiction
@@ -158,7 +186,8 @@ export function detectActiveContradictions(input: {
       // Guard 2: Disjoint explicit jurisdictions or commercial product/rule scopes -> no conflict
       if (
         setsHaveNonEmptyDisjointValues(a.markers.jurisdictions, b.markers.jurisdictions) ||
-        setsHaveNonEmptyDisjointValues(a.markers.scopes, b.markers.scopes)
+        setsHaveNonEmptyDisjointValues(a.markers.scopes, b.markers.scopes) ||
+        haveDisjointQualifierScopes(a.markers.scopes, b.markers.scopes)
       ) {
         continue;
       }
@@ -193,6 +222,9 @@ export function detectActiveContradictions(input: {
         const d2 = second.sig.durations[0];
         if (d1 && d2 && Math.abs(d1.normalizedDays - d2.normalizedDays) > 0.001) {
           seenPairs.add(pairKey);
+          const firstHeading = first.rec.evidence[0]?.sectionHeading ?? "Unknown Section";
+          const secondHeading = second.rec.evidence[0]?.sectionHeading ?? "Unknown Section";
+          const isInternalConflict = first.rec.claim.documentId === second.rec.claim.documentId;
           results.push({
             sourceClaimId: first.rec.claim.id,
             targetClaimId: second.rec.claim.id,
@@ -200,7 +232,9 @@ export function detectActiveContradictions(input: {
             conflictField: "duration",
             sourceValue: d1.formattedValue,
             targetValue: d2.formattedValue,
-            rationale: `Conflicting timeframe for "${first.sig.affectedConcept}": "${first.rec.documentFilename}" states ${d1.formattedValue} whereas "${second.rec.documentFilename}" states ${d2.formattedValue}.`,
+            rationale: isInternalConflict
+              ? `Internal same-document conflict for "${first.sig.affectedConcept}" in "${first.rec.documentFilename}": section "${firstHeading}" states ${d1.formattedValue} whereas section "${secondHeading}" states ${d2.formattedValue}.`
+              : `Conflicting timeframe for "${first.sig.affectedConcept}": "${first.rec.documentFilename}" states ${d1.formattedValue} whereas "${second.rec.documentFilename}" states ${d2.formattedValue}.`,
             sourceEvidence: firstEv,
             targetEvidence: secondEv,
             sourceDocumentId: first.rec.claim.documentId,
@@ -210,6 +244,11 @@ export function detectActiveContradictions(input: {
           });
           continue;
         }
+      }
+
+      // Same-document contradiction detection is scoped strictly to duration conflicts initially
+      if (isSameDocument) {
+        continue;
       }
 
       // 2. Conflicting numeric amounts/percentages with the same unit

@@ -19,6 +19,7 @@ import {
 } from "@/lib/api";
 
 const POLL_INTERVAL_MS = 2000;
+const MAX_POLL_DURATION_MS = 120_000;
 
 function analysisStatusVariant(status: string) {
   if (status === "succeeded") return "success" as const;
@@ -168,13 +169,26 @@ export function PolicyChangesPage() {
     [analyses, selectedAnalysis],
   );
 
+  const selectedAnalysisId = selectedAnalysis?.id ?? null;
+
   useEffect(() => {
-    if (!hasActiveAnalysis) return;
+    if (!hasActiveAnalysis) {
+      return;
+    }
+    const startedAt = Date.now();
     const controller = new AbortController();
     const timer = window.setInterval(() => {
+      if (Date.now() - startedAt > MAX_POLL_DURATION_MS) {
+        window.clearInterval(timer);
+        controller.abort();
+        setErrorMessage(
+          "Policy change analysis timed out waiting for completion. The background job may have failed or been delayed; please retry.",
+        );
+        return;
+      }
       void loadAll(controller.signal, true);
-      if (selectedAnalysis) {
-        void getChangeAnalysisById(selectedAnalysis.id, controller.signal)
+      if (selectedAnalysisId) {
+        void getChangeAnalysisById(selectedAnalysisId, controller.signal)
           .then((fresh) => {
             if (!controller.signal.aborted) {
               setSelectedAnalysis(fresh);
@@ -188,7 +202,7 @@ export function PolicyChangesPage() {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [hasActiveAnalysis, loadAll, selectedAnalysis]);
+  }, [hasActiveAnalysis, loadAll, selectedAnalysisId]);
 
   const comparableDocs = useMemo(
     () => documents.filter((d) => Boolean(d.activeExtractionRunId)),

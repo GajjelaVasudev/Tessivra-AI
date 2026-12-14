@@ -89,6 +89,11 @@ export class PolicyChangeAnalysisWorker {
       });
 
       if (!claim.claimed) {
+        if (claim.reason === "analysis_not_found" && input.retryCount < this.retryLimit) {
+          throw new Error(
+            `Policy change analysis ${payload.analysisId} is not yet visible for claiming (retrying)`,
+          );
+        }
         return;
       }
 

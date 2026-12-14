@@ -10,8 +10,10 @@ import {
 import {
   requirePermission,
   runAuthenticatedRoute,
+  type RequestWithAuth,
   type TenantTransactionRunner,
 } from "../middleware/auth.js";
+import { AppError } from "../middleware/error-handler.js";
 import type { ChangeAnalysisService } from "../services/change-service.js";
 
 const CompareVersionsBodySchema = z.object({
@@ -63,14 +65,22 @@ export function createChangesRouter({ changeService, tenantRunner }: ChangesRout
 
   router.post("/compare", requirePermission("change", "analyze"), async (req, res) => {
     const body = CompareVersionsBodySchema.parse(req.body ?? {});
-    const result = await runAuthenticatedRoute(req, tenantRunner, (auth) =>
-      changeService.triggerComparison({
-        organizationId: auth.organizationId,
-        previousDocumentId: body.previousDocumentId,
-        newDocumentId: body.newDocumentId,
-        force: body.force,
-      }),
-    );
+    const authContext = (req as RequestWithAuth).authContext;
+    if (!authContext) {
+      throw new AppError(401, "AUTHENTICATION_REQUIRED", "Authentication is required");
+    }
+    const result = await changeService.triggerComparison({
+      organizationId: authContext.organizationId,
+      previousDocumentId: body.previousDocumentId,
+      newDocumentId: body.newDocumentId,
+      force: body.force,
+      ...(tenantRunner
+        ? {
+            runInOrgScope: <T>(fn: () => Promise<T>): Promise<T> =>
+              tenantRunner(authContext.organizationId, fn),
+          }
+        : {}),
+    });
     res.status(result.skipped ? 200 : 202).json(result);
   });
 

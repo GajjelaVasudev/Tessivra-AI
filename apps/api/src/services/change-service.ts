@@ -262,20 +262,28 @@ export class ChangeAnalysisService {
     previousDocumentId: string;
     newDocumentId: string;
     force?: boolean;
+    runInOrgScope?: <T>(fn: () => Promise<T>) => Promise<T>;
   }): Promise<{ skipped: boolean; analysis: ChangeAnalysisDto }> {
-    const req = await this.repository.requestComparison({
-      previousDocumentId: input.previousDocumentId,
-      newDocumentId: input.newDocumentId,
-      aiMode: this.aiMode,
-      modelName: this.modelName,
-      force: input.force ?? false,
-    });
+    const withScope = async <T>(fn: () => Promise<T>): Promise<T> =>
+      input.runInOrgScope ? input.runInOrgScope(fn) : fn();
+
+    // Commit analysis-generation creation BEFORE enqueueing to pg-boss so workers
+    // on a separate connection pool never race ahead of an uncommitted transaction.
+    const req = await withScope(() =>
+      this.repository.requestComparison({
+        previousDocumentId: input.previousDocumentId,
+        newDocumentId: input.newDocumentId,
+        aiMode: this.aiMode,
+        modelName: this.modelName,
+        force: input.force ?? false,
+      }),
+    );
     if (input.organizationId && req.analysis.organizationId !== input.organizationId) {
       throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found");
     }
 
     if (req.alreadyUpToDate) {
-      const existing = await this.repository.getAnalysisById(req.analysis.id);
+      const existing = await withScope(() => this.repository.getAnalysisById(req.analysis.id));
       if (existing) {
         return { skipped: true, analysis: toChangeAnalysisDto(existing) };
       }
@@ -290,20 +298,22 @@ export class ChangeAnalysisService {
         analysisGeneration: req.analysis.analysisGeneration,
       });
       if (bossJobId) {
-        await this.repository.recordBossJobId(req.analysis.id, bossJobId);
+        await withScope(() => this.repository.recordBossJobId(req.analysis.id, bossJobId));
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to dispatch change analysis job";
-      await this.repository.markAnalysisEnqueueFailed({
-        analysisId: req.analysis.id,
-        analysisGeneration: req.analysis.analysisGeneration,
-        errorCode: "QUEUE_DISPATCH_FAILED",
-        errorCategory: "internal",
-        errorMessage: msg,
-      });
+      await withScope(() =>
+        this.repository.markAnalysisEnqueueFailed({
+          analysisId: req.analysis.id,
+          analysisGeneration: req.analysis.analysisGeneration,
+          errorCode: "QUEUE_DISPATCH_FAILED",
+          errorCategory: "internal",
+          errorMessage: msg,
+        }),
+      );
     }
 
-    const hydrated = await this.repository.getAnalysisById(req.analysis.id);
+    const hydrated = await withScope(() => this.repository.getAnalysisById(req.analysis.id));
     if (!hydrated) {
       throw new Error("Created change analysis not found");
     }

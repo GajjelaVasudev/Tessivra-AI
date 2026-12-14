@@ -32,6 +32,7 @@ import { verifyAndGroundClaims } from "../extraction/evidence-validator.js";
 import { PolicyChangeDetector } from "../impact/change-detector.js";
 import { analyzeOrganizationalImpact } from "../impact/impact-analyzer.js";
 import { PolicyChangeAnalysisWorker } from "../jobs/change-worker.js";
+import { detectActiveContradictions } from "../knowledge/contradiction-detector.js";
 import { createDatabaseTenantRunner, type AuthContext } from "../middleware/auth.js";
 import { ChangeAnalysisService } from "../services/change-service.js";
 import type { ClaimDetailRecord } from "../db/extraction-repository.js";
@@ -1311,3 +1312,287 @@ describe.skipIf(!RUN_PG_TESTS)(
     }, 30_000);
   },
 );
+
+describe("Analysis Reliability & Same-Document Contradiction Detection", () => {
+  it("retries when claimAnalysisRun returns analysis_not_found instead of silently completing", async () => {
+    const worker = new PolicyChangeAnalysisWorker({
+      repository: {
+        claimAnalysisRun: () =>
+          Promise.resolve({ claimed: false as const, reason: "analysis_not_found" }),
+      } as never,
+      changeDetector: new PolicyChangeDetector({
+        mode: "mock",
+        apiKey: "",
+        modelName: "gemini-3.5-flash-lite",
+        timeoutMs: 10000,
+        maxOutputTokens: 1024,
+      }),
+      retryLimit: 2,
+    });
+
+    await expect(
+      worker.processJob({
+        jobId: "boss-race-1",
+        rawPayload: {
+          analysisId: crypto.randomUUID(),
+          organizationId: "org-test",
+          previousDocumentId: crypto.randomUUID(),
+          newDocumentId: crypto.randomUUID(),
+          analysisGeneration: 6,
+        },
+        retryCount: 0,
+      }),
+    ).rejects.toThrow(/not yet visible/i);
+  });
+
+  it("commits requestComparison via runInOrgScope before calling changeQueue.enqueue", async () => {
+    const events: string[] = [];
+    const analysisId = crypto.randomUUID();
+    const prevDocId = crypto.randomUUID();
+    const newDocId = crypto.randomUUID();
+    const fakeAnalysisRow = {
+      id: analysisId,
+      organizationId: "org-test",
+      logicalDocumentId: crypto.randomUUID(),
+      previousDocumentId: prevDocId,
+      newDocumentId: newDocId,
+      previousExtractionRunId: null,
+      newExtractionRunId: null,
+      analysisGeneration: 1,
+      executionStatus: "queued",
+      comparisonSignature: "sig",
+      aiMode: "mock",
+      modelName: "gemini-3.5-flash-lite",
+      changesDetectedCount: 0,
+      unchangedCount: 0,
+      findingsCount: 0,
+      supersessionsCount: 0,
+      contradictionsCount: 0,
+      pgBossJobId: null,
+      errorCode: null,
+      errorCategory: null,
+      errorMessage: null,
+      startedAt: null,
+      completedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const fakeAnalysisDetail = {
+      analysis: fakeAnalysisRow,
+      previousDocumentFilename: "v1.docx",
+      newDocumentFilename: "v2.docx",
+      previousVersionNumber: 1,
+      newVersionNumber: 2,
+      changes: [],
+      findings: [],
+      contradictions: [],
+      usageRecords: [],
+    };
+    const service = new ChangeAnalysisService({
+      repository: {
+        requestComparison: () => {
+          events.push("requestComparison");
+          return Promise.resolve({ alreadyUpToDate: false, analysis: fakeAnalysisRow });
+        },
+        recordBossJobId: () => {
+          events.push("recordBossJobId");
+          return Promise.resolve();
+        },
+        getAnalysisById: () => {
+          events.push("getAnalysisById");
+          return Promise.resolve(fakeAnalysisDetail);
+        },
+      } as never,
+      changeQueue: {
+        enqueue: () => {
+          events.push("enqueue");
+          return Promise.resolve("boss-1");
+        },
+      },
+      aiMode: "mock",
+      modelName: "gemini-3.5-flash-lite",
+    });
+
+    await service.triggerComparison({
+      organizationId: "org-test",
+      previousDocumentId: prevDocId,
+      newDocumentId: newDocId,
+      force: true,
+      runInOrgScope: async (fn) => {
+        events.push("tx:start");
+        const res = await fn();
+        events.push("tx:commit");
+        return res;
+      },
+    });
+
+    expect(events.indexOf("tx:commit")).toBeGreaterThan(-1);
+    expect(events.indexOf("tx:commit")).toBeLessThan(events.indexOf("enqueue"));
+  });
+
+  it("detects same-document 7-day vs 14-day duration conflicts across distinct sections with all safeguards", () => {
+    const docId = crypto.randomUUID();
+    const otherDocId = crypto.randomUUID();
+
+    const makeWithSection = (input: {
+      documentId: string;
+      filename: string;
+      sectionId: string;
+      heading: string;
+      category?: ClaimCategory;
+      statement: string;
+      quote: string;
+      temporalStatus?: "current" | "historical" | "superseded";
+      isActive?: boolean;
+    }): ClaimDetailRecord => {
+      const rec = makeClaimDetail({
+        documentId: input.documentId,
+        documentFilename: input.filename,
+        category: input.category ?? "requirement",
+        claimStatement: input.statement,
+        subject: "Customers",
+        predicate: "may request refund",
+        objectValue: input.statement,
+        quote: input.quote,
+      });
+      rec.claim.temporalStatus = input.temporalStatus ?? "current";
+      rec.claim.isActive = input.isActive ?? true;
+      const ev = rec.evidence[0];
+      if (ev) {
+        ev.evidence.sectionId = input.sectionId;
+        ev.sectionHeading = input.heading;
+      }
+      return rec;
+    };
+
+    const secWindow = crypto.randomUUID();
+    const secEligibility = crypto.randomUUID();
+
+    // 1. Same-document 7-day vs 14-day across distinct sections -> 1 contradiction
+    const c7 = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secWindow,
+      heading: "Refund Window",
+      category: "deadline",
+      statement: "Customers may request a refund within 7 calendar days of the purchase date.",
+      quote: "Customers may request a refund within 7 calendar days of the purchase date.",
+    });
+    const c14 = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secEligibility,
+      heading: "Eligibility",
+      category: "requirement",
+      statement:
+        "A customer is eligible to request a refund when submitted within the 14-calendar-day refund window.",
+      quote:
+        "A customer is eligible to request a refund when the request is submitted within the 14-calendar-day refund window and the purchase can be verified.",
+    });
+    const internal = detectActiveContradictions({ claims: [c7, c14] });
+    expect(internal).toHaveLength(1);
+    expect(internal[0]?.conflictField).toBe("duration");
+    expect(internal[0]?.rationale).toContain("Refund Window");
+    expect(internal[0]?.rationale).toContain("Eligibility");
+
+    // 2. Identical durations -> 0 contradictions
+    const c7Copy = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secEligibility,
+      heading: "Eligibility",
+      statement: "Customers may request a refund within 7 calendar days of purchase.",
+      quote: "Customers may request a refund within 7 calendar days of purchase.",
+    });
+    expect(detectActiveContradictions({ claims: [c7, c7Copy] })).toHaveLength(0);
+
+    // 3. Same section ID -> 0 contradictions
+    const c14SameSec = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secWindow,
+      heading: "Refund Window",
+      statement: "Customers may request a refund within 14 calendar days of purchase.",
+      quote: "Customers may request a refund within 14 calendar days of purchase.",
+    });
+    expect(detectActiveContradictions({ claims: [c7, c14SameSec] })).toHaveLength(0);
+
+    // 4. Different jurisdictions (US vs EU) -> 0 contradictions
+    const cUs = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secWindow,
+      heading: "US Policy",
+      statement: "In the United States, customers may request a refund within 7 calendar days.",
+      quote: "In the United States, customers may request a refund within 7 calendar days.",
+    });
+    const cEu = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secEligibility,
+      heading: "EU Policy",
+      statement: "In the European Union, customers may request a refund within 14 calendar days.",
+      quote: "In the European Union, customers may request a refund within 14 calendar days.",
+    });
+    expect(detectActiveContradictions({ claims: [cUs, cEu] })).toHaveLength(0);
+
+    // 5. Explicit exception -> 0 contradictions
+    const cExc = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secEligibility,
+      heading: "Exceptions",
+      category: "condition_exception",
+      statement:
+        "Except for defective items, customers may request a refund within 14 calendar days.",
+      quote: "Except for defective items, customers may request a refund within 14 calendar days.",
+    });
+    expect(detectActiveContradictions({ claims: [c7, cExc] })).toHaveLength(0);
+
+    // 6. Different customer/product scopes (Enterprise vs Consumer) -> 0 contradictions
+    const cEnt = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secWindow,
+      heading: "Enterprise",
+      statement: "Enterprise customers may request a refund within 30 calendar days.",
+      quote: "Enterprise customers may request a refund within 30 calendar days.",
+    });
+    const cCons = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secEligibility,
+      heading: "Consumer",
+      statement: "Consumer customers may request a refund within 7 calendar days.",
+      quote: "Consumer customers may request a refund within 7 calendar days.",
+    });
+    expect(detectActiveContradictions({ claims: [cEnt, cCons] })).toHaveLength(0);
+
+    // 7. Historical vs active -> 0 contradictions
+    const cHist = makeWithSection({
+      documentId: docId,
+      filename: "Refund Policy.docx",
+      sectionId: secWindow,
+      heading: "Refund Window",
+      statement: "Customers may request a refund within 7 calendar days.",
+      quote: "Customers may request a refund within 7 calendar days.",
+      temporalStatus: "historical",
+      isActive: false,
+    });
+    expect(detectActiveContradictions({ claims: [cHist, c14] })).toHaveLength(0);
+
+    // 8. Cross-document contradiction regression (Policy v2 14 days vs FAQ 7 days)
+    const faq7 = makeWithSection({
+      documentId: otherDocId,
+      filename: "Refund FAQ.docx",
+      sectionId: crypto.randomUUID(),
+      heading: "FAQ",
+      category: "deadline",
+      statement: "Customers may request a refund within 7 calendar days of their purchase date.",
+      quote: "You may request a refund within 7 calendar days of your purchase date.",
+    });
+    const cross = detectActiveContradictions({ claims: [c14, faq7] });
+    expect(cross).toHaveLength(1);
+    expect(cross[0]?.conflictField).toBe("duration");
+  });
+});
