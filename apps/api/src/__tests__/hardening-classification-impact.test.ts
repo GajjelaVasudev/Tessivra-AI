@@ -31,6 +31,7 @@ import {
 import { verifyAndGroundClaims } from "../extraction/evidence-validator.js";
 import { PolicyChangeDetector } from "../impact/change-detector.js";
 import { analyzeOrganizationalImpact } from "../impact/impact-analyzer.js";
+import { extractDurationSignals } from "../impact/rule-signals.js";
 import { PolicyChangeAnalysisWorker } from "../jobs/change-worker.js";
 import { detectActiveContradictions } from "../knowledge/contradiction-detector.js";
 import { createDatabaseTenantRunner, type AuthContext } from "../middleware/auth.js";
@@ -1594,5 +1595,363 @@ describe("Analysis Reliability & Same-Document Contradiction Detection", () => {
     const cross = detectActiveContradictions({ claims: [c14, faq7] });
     expect(cross).toHaveLength(1);
     expect(cross[0]?.conflictField).toBe("duration");
+  });
+
+  it("parses compound English durations accurately (forty-five days, thirty-five, twenty-one)", () => {
+    const fortyFive = extractDurationSignals(
+      "An appeal must be preferred within a period of forty-five days from the date of the order.",
+    );
+    expect(fortyFive).toHaveLength(1);
+    expect(fortyFive[0]?.amount).toBe(45);
+    expect(fortyFive[0]?.formattedValue).toBe("45 days");
+
+    const thirtyFive = extractDurationSignals("Submitted within thirty-five calendar days.");
+    expect(thirtyFive[0]?.amount).toBe(35);
+    expect(thirtyFive[0]?.formattedValue).toBe("35 calendar days");
+
+    const twentyOne = extractDurationSignals("Notice period is twenty-one business days.");
+    expect(twentyOne[0]?.amount).toBe(21);
+    expect(twentyOne[0]?.formattedValue).toBe("21 business days");
+  });
+
+  it("suppresses non-conflicting same-document statutory provisions (CP Act 2019 regression)", () => {
+    const cpDocId = crypto.randomUUID();
+
+    const makeCpClaim = (input: {
+      heading: string;
+      category?: ClaimCategory;
+      subject: string;
+      predicate: string;
+      statement: string;
+      quote: string;
+    }): ClaimDetailRecord => {
+      const rec = makeClaimDetail({
+        documentId: cpDocId,
+        documentFilename: "CP Act 2019.pdf",
+        category: input.category ?? "deadline",
+        claimStatement: input.statement,
+        subject: input.subject,
+        predicate: input.predicate,
+        objectValue: input.statement,
+        quote: input.quote,
+      });
+      rec.claim.temporalStatus = "current";
+      rec.claim.isActive = true;
+      const ev = rec.evidence[0];
+      if (ev) {
+        ev.evidence.sectionId = crypto.randomUUID();
+        ev.sectionHeading = input.heading;
+      }
+      return rec;
+    };
+
+    // 1. Appeal from National Commission to Supreme Court (30 days) vs District Commission to State Commission (45 days)
+    const nationalAppeal = makeCpClaim({
+      heading: "CHAPTER IV",
+      category: "permission",
+      subject: "Any person aggrieved by an order made by the National Commission",
+      predicate: "may prefer an appeal",
+      statement:
+        "Any person aggrieved by an order made by the National Commission may prefer an appeal to the Supreme Court within thirty days.",
+      quote:
+        "Any person aggrieved by an order made by the National Commission may prefer an appeal against such order to the Supreme Court within thirty days.",
+    });
+    const districtAppeal = makeCpClaim({
+      heading: "CHAPTER IV",
+      category: "permission",
+      subject: "Aggrieved person",
+      predicate: "may prefer an appeal",
+      statement:
+        "Any person aggrieved by an order made by the District Commission may prefer an appeal to the State Commission within forty-five days.",
+      quote:
+        "Any person aggrieved by an order made by the District Commission may prefer an appeal against such order to the State Commission within forty-five days.",
+    });
+    expect(detectActiveContradictions({ claims: [nationalAppeal, districtAppeal] })).toHaveLength(
+      0,
+    );
+
+    // 2. State Commission delayed appeal (45 days) vs Supreme Court delayed appeal (30 days)
+    const stateDelayed = makeCpClaim({
+      heading: "CHAPTER IV",
+      category: "permission",
+      subject: "State Commission",
+      predicate: "may entertain delayed appeal",
+      statement:
+        "The State Commission may entertain an appeal after the expiry of the forty-five day period.",
+      quote:
+        "The State Commission may entertain an appeal after the expiry of the said period of forty-five days.",
+    });
+    const scDelayed = makeCpClaim({
+      heading: "CHAPTER IV",
+      category: "permission",
+      subject: "Supreme Court",
+      predicate: "may entertain delayed appeal",
+      statement:
+        "The Supreme Court may entertain an appeal after the expiry of thirty days if satisfied.",
+      quote: "The Supreme Court may entertain an appeal after the expiry of thirty days.",
+    });
+    expect(detectActiveContradictions({ claims: [stateDelayed, scDelayed] })).toHaveLength(0);
+
+    // 3. Central Authority penalty (6 months) vs Commission order penalty (1 month)
+    const authPenalty = makeCpClaim({
+      heading: "OFFENCES AND PENALTIES",
+      category: "penalty_consequence",
+      subject: "Any person",
+      predicate: "shall be punished with",
+      statement:
+        "Whoever fails to comply with any direction of the Central Authority under sections 20 and 21 shall be punished with imprisonment up to six months.",
+      quote:
+        "Whoever fails to comply with any direction of the Central Authority under sections 20 and 21 shall be punished with imprisonment up to six months.",
+    });
+    const commPenalty = makeCpClaim({
+      heading: "CHAPTER IV",
+      category: "penalty_consequence",
+      subject: "Person failing to comply with an order",
+      predicate: "shall be punishable with",
+      statement:
+        "Whoever fails to comply with any order made by the District Commission, State Commission, or National Commission shall be punishable with imprisonment for one month.",
+      quote:
+        "Whoever fails to comply with any order made by the District Commission, State Commission, or National Commission shall be punishable with imprisonment for one month.",
+    });
+    expect(detectActiveContradictions({ claims: [authPenalty, commPenalty] })).toHaveLength(0);
+
+    // 4. Service of notice (30 days) vs Mediation (7 days)
+    const noticeService = makeCpClaim({
+      heading: "CHAPTER IV",
+      category: "requirement",
+      subject: "District Commission, State Commission, or National Commission",
+      predicate: "shall make",
+      statement:
+        "Where notice was sent by registered post acknowledgment due, a declaration of due service shall be made after thirty days.",
+      quote:
+        "Where notice was sent by registered post acknowledgment due, a declaration of due service shall be made after thirty days.",
+    });
+    const mediation = makeCpClaim({
+      heading: "MEDIATION",
+      category: "requirement",
+      subject: "District Commission, State Commission, or National Commission",
+      predicate: "shall direct",
+      statement:
+        "The parties shall appear before the mediation cell within seven days of the referral.",
+      quote:
+        "The parties shall appear before the mediation cell within seven days of the referral.",
+    });
+    expect(detectActiveContradictions({ claims: [noticeService, mediation] })).toHaveLength(0);
+
+    // 5. Disjoint explicit section citations (section 47 vs section 20)
+    const sec47 = makeCpClaim({
+      heading: "CHAPTER IV",
+      subject: "Aggrieved person",
+      predicate: "may file appeal",
+      statement: "Under section 47, an appeal shall be filed within 30 days.",
+      quote: "Under section 47, an appeal shall be filed within 30 days.",
+    });
+    const sec20 = makeCpClaim({
+      heading: "CHAPTER IV",
+      subject: "Aggrieved person",
+      predicate: "may file appeal",
+      statement: "Under section 20, an appeal shall be filed within 45 days.",
+      quote: "Under section 20, an appeal shall be filed within 45 days.",
+    });
+    expect(detectActiveContradictions({ claims: [sec47, sec20] })).toHaveLength(0);
+  });
+});
+
+describe("Gemini Semantic Fallback & Telemetry Verification", () => {
+  const prevDocId = crypto.randomUUID();
+  const newDocId = crypto.randomUUID();
+
+  const makeAmbiguousPair = () => {
+    const prev = makeClaimDetail({
+      documentId: prevDocId,
+      documentFilename: "Refund Policy.docx",
+      category: "requirement",
+      claimStatement: "Customers must submit the original packing slip with every refund request.",
+      subject: "Customers",
+      predicate: "must submit",
+      objectValue: "original packing slip with refund request",
+      quote: "Customers must submit the original packing slip with every refund request.",
+    });
+    const next = makeClaimDetail({
+      documentId: newDocId,
+      documentFilename: "Refund Policy.docx",
+      category: "requirement",
+      claimStatement:
+        "Customers must upload a digital receipt photo and order ID for every refund request.",
+      subject: "Customers",
+      predicate: "must upload",
+      objectValue: "digital receipt photo and order ID for refund request",
+      quote: "Customers must upload a digital receipt photo and order ID for every refund request.",
+    });
+    return { prev, next };
+  };
+
+  it("does not call Gemini in live mode for straightforward deterministic numeric changes", async () => {
+    let calls = 0;
+    const detector = new PolicyChangeDetector({
+      mode: "live",
+      apiKey: "test-api-key-12345",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxOutputTokens: 1024,
+      sdkClientFactory: () => ({
+        models: {
+          generateContent: () => {
+            calls += 1;
+            return Promise.reject(new Error("Should not be called"));
+          },
+        },
+      }),
+    });
+
+    const prev = makeClaimDetail({
+      documentId: prevDocId,
+      documentFilename: "Refund Policy.docx",
+      category: "deadline",
+      claimStatement: "Customers may request a refund within 7 calendar days of purchase.",
+      subject: "Customers",
+      predicate: "may request refund within",
+      objectValue: "7 calendar days",
+      quote: "Customers may request a refund within 7 calendar days of purchase.",
+    });
+    const next = makeClaimDetail({
+      documentId: newDocId,
+      documentFilename: "Refund Policy.docx",
+      category: "deadline",
+      claimStatement: "Customers may request a refund within 14 calendar days of purchase.",
+      subject: "Customers",
+      predicate: "may request refund within",
+      objectValue: "14 calendar days",
+      quote: "Customers may request a refund within 14 calendar days of purchase.",
+    });
+
+    const result = await detector.detectChanges({ previousClaims: [prev], newClaims: [next] });
+    expect(calls).toBe(0);
+    expect(result.changes).toHaveLength(1);
+    expect(result.changes[0]?.previousValue).toBe("7 calendar days");
+    expect(result.changes[0]?.newValue).toBe("14 calendar days");
+    expect(result.usageRecords).toHaveLength(0);
+  });
+
+  it("invokes Gemini for ambiguous pairs in live mode, validates with Zod, and records token telemetry", async () => {
+    let calls = 0;
+    const detector = new PolicyChangeDetector({
+      mode: "live",
+      apiKey: "test-api-key-12345",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxOutputTokens: 1024,
+      sdkClientFactory: () => ({
+        models: {
+          generateContent: () => {
+            calls += 1;
+            return Promise.resolve({
+              text: JSON.stringify({
+                isMaterialRuleChange: true,
+                changeType: "modified",
+                significance: "medium",
+                affectedConcept: "refund proof of purchase",
+                direction: "changed",
+                explanation:
+                  "Changed required proof from physical packing slip to digital receipt photo and order ID.",
+              }),
+              usageMetadata: {
+                promptTokenCount: 180,
+                candidatesTokenCount: 45,
+                totalTokenCount: 225,
+              },
+            });
+          },
+        },
+      }),
+    });
+
+    const { prev, next } = makeAmbiguousPair();
+    const result = await detector.detectChanges({ previousClaims: [prev], newClaims: [next] });
+    expect(calls).toBe(1);
+    expect(result.changes).toHaveLength(1);
+    expect(result.changes[0]?.changeType).toBe("modified");
+    expect(result.changes[0]?.significance).toBe("medium");
+    expect(result.usageRecords).toHaveLength(1);
+    expect(result.usageRecords[0]?.usageSource).toBe("provider_reported");
+    expect(result.usageRecords[0]?.inputTokens).toBe(180);
+    expect(result.usageRecords[0]?.outputTokens).toBe(45);
+    expect(result.usageRecords[0]?.requestStatus).toBe("succeeded");
+  });
+
+  it("fails safely as ambiguous without fabricating a rule change on invalid Gemini JSON or schema mismatch", async () => {
+    const detector = new PolicyChangeDetector({
+      mode: "live",
+      apiKey: "test-api-key-12345",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxOutputTokens: 1024,
+      sdkClientFactory: () => ({
+        models: {
+          generateContent: () =>
+            Promise.resolve({
+              text: JSON.stringify({ isMaterialRuleChange: "invalid-boolean" }),
+              usageMetadata: {
+                promptTokenCount: 100,
+                candidatesTokenCount: 10,
+                totalTokenCount: 110,
+              },
+            }),
+        },
+      }),
+    });
+
+    const { prev, next } = makeAmbiguousPair();
+    const result = await detector.detectChanges({ previousClaims: [prev], newClaims: [next] });
+    expect(result.changes).toHaveLength(1);
+    expect(result.changes[0]?.changeType).toBe("ambiguous");
+    expect(result.changes[0]?.explanation).toMatch(/could not be validated/i);
+    expect(result.usageRecords).toHaveLength(1);
+  });
+
+  it("fails safely without fabricating findings on provider error and never calls SDK in mock mode", async () => {
+    let mockCalls = 0;
+    const mockDetector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "test-api-key-12345",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxOutputTokens: 1024,
+      sdkClientFactory: () => ({
+        models: {
+          generateContent: () => {
+            mockCalls += 1;
+            return Promise.reject(new Error("Should not call SDK in mock mode"));
+          },
+        },
+      }),
+    });
+
+    const { prev, next } = makeAmbiguousPair();
+    const mockRes = await mockDetector.detectChanges({ previousClaims: [prev], newClaims: [next] });
+    expect(mockCalls).toBe(0);
+    expect(mockRes.changes).toHaveLength(1);
+    expect(mockRes.changes[0]?.changeType).toBe("ambiguous");
+
+    const failingDetector = new PolicyChangeDetector({
+      mode: "live",
+      apiKey: "test-api-key-12345",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxOutputTokens: 1024,
+      sdkClientFactory: () => ({
+        models: {
+          generateContent: () => Promise.reject(new Error("503 Service Unavailable")),
+        },
+      }),
+    });
+    const failRes = await failingDetector.detectChanges({
+      previousClaims: [prev],
+      newClaims: [next],
+    });
+    expect(failRes.changes).toHaveLength(1);
+    expect(failRes.changes[0]?.changeType).toBe("ambiguous");
+    expect(failRes.usageRecords).toHaveLength(1);
+    expect(failRes.usageRecords[0]?.requestStatus).toBe("failed");
   });
 });

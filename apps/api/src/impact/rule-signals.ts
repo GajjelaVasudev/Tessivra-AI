@@ -28,7 +28,32 @@ const NUMBER_WORDS: Record<string, number> = {
   fortyfive: 45,
   fifty: 50,
   sixty: 60,
+  seventy: 70,
+  eighty: 80,
   ninety: 90,
+};
+
+const TENS_WORDS: Record<string, number> = {
+  twenty: 20,
+  thirty: 30,
+  forty: 40,
+  fifty: 50,
+  sixty: 60,
+  seventy: 70,
+  eighty: 80,
+  ninety: 90,
+};
+
+const ONES_WORDS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
 };
 
 const STOP_WORDS = new Set([
@@ -192,16 +217,25 @@ export interface StructuredRuleSignals {
 }
 
 function parseNumericToken(token: string): number | null {
-  const cleaned = token.trim().toLowerCase().replace(/-/g, "");
-  if (/^\d+(?:\.\d+)?$/.test(cleaned)) {
-    return Number(cleaned);
+  const normalized = token.trim().toLowerCase();
+  if (/^\d+(?:\.\d+)?$/.test(normalized)) {
+    return Number(normalized);
   }
+  const compound = normalized.match(
+    /^(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[-\s]+(one|two|three|four|five|six|seven|eight|nine)$/,
+  );
+  if (compound) {
+    const tens = TENS_WORDS[compound[1] ?? ""] ?? 0;
+    const ones = ONES_WORDS[compound[2] ?? ""] ?? 0;
+    return tens + ones;
+  }
+  const cleaned = normalized.replace(/[-\s]+/g, "");
   return NUMBER_WORDS[cleaned] ?? null;
 }
 
 export function extractDurationSignals(text: string): DurationSignal[] {
   const regex =
-    /\b(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|ninety)[-\s]+(?:(calendar|business|working)[-\s]+)?(days?|weeks?|months?|hours?)\b/gi;
+    /\b(\d+|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[-\s]+(?:one|two|three|four|five|six|seven|eight|nine)|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[-\s]+(?:(calendar|business|working)[-\s]+)?(days?|weeks?|months?|hours?)\b/gi;
 
   const out: DurationSignal[] = [];
   const seen = new Set<string>();

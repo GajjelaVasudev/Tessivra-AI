@@ -80,6 +80,124 @@ export function setsHaveNonEmptyDisjointValues(a: Set<string>, b: Set<string>): 
   return true;
 }
 
+const INSTITUTIONAL_ACTORS: Array<{ pattern: RegExp; key: string }> = [
+  { pattern: /\bdistrict commission\b/i, key: "actor:district_commission" },
+  { pattern: /\bstate commission\b/i, key: "actor:state_commission" },
+  { pattern: /\bnational commission\b/i, key: "actor:national_commission" },
+  { pattern: /\bsupreme court\b/i, key: "actor:supreme_court" },
+  { pattern: /\bhigh court\b/i, key: "actor:high_court" },
+  { pattern: /\bcentral (?:consumer protection )?authority\b/i, key: "actor:central_authority" },
+];
+
+const PROCEDURAL_TOPICS: Array<{ pattern: RegExp; key: string }> = [
+  { pattern: /\bmediation\b|\bmediator\b/i, key: "proc:mediation" },
+  {
+    pattern: /\bservice of notice\b|\bdeclaration of due service\b|\bregistered post\b/i,
+    key: "proc:service_of_notice",
+  },
+  {
+    pattern: /\bpunished with\b|\bpunishable with\b|\bimprisonment\b|\bpenalt(?:y|ies)\b/i,
+    key: "proc:offence_penalty",
+  },
+  {
+    pattern: /\bprefer an appeal\b|\bfile an appeal\b|\bentertain an appeal\b|\bdelayed appeal\b/i,
+    key: "proc:appeal",
+  },
+];
+
+function extractInstitutionalActors(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of INSTITUTIONAL_ACTORS) {
+    if (m.pattern.test(text)) out.add(m.key);
+  }
+  return out;
+}
+
+function extractProceduralTopics(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of PROCEDURAL_TOPICS) {
+    if (m.pattern.test(text)) out.add(m.key);
+  }
+  return out;
+}
+
+function extractAppealTargets(text: string): Set<string> {
+  const out = new Set<string>();
+  const matches = text.matchAll(
+    /\bappeal\b[^.;]{0,60}\bto\s+the\s+(district commission|state commission|national commission|supreme court|high court)\b/gi,
+  );
+  for (const match of matches) {
+    const target = (match[1] ?? "").toLowerCase().replace(/\s+/g, "_");
+    if (target) out.add(`appeal_to:${target}`);
+  }
+  return out;
+}
+
+function extractSectionReferences(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const match of text.matchAll(/\bsections?\s+(\d+)(?:\s*(?:and|,)\s*(\d+))?/gi)) {
+    if (match[1]) out.add(`sec:${match[1]}`);
+    if (match[2]) out.add(`sec:${match[2]}`);
+  }
+  return out;
+}
+
+function setsEqual(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function areSameDocumentProvisionsDistinct(a: ClaimDetailRecord, b: ClaimDetailRecord): boolean {
+  const aText = [
+    a.claim.subject,
+    a.claim.predicate,
+    a.claim.claimStatement,
+    ...a.evidence.map((e) => e.evidence.verbatimQuote),
+  ].join(" ");
+  const bText = [
+    b.claim.subject,
+    b.claim.predicate,
+    b.claim.claimStatement,
+    ...b.evidence.map((e) => e.evidence.verbatimQuote),
+  ].join(" ");
+
+  const aSec = extractSectionReferences(aText);
+  const bSec = extractSectionReferences(bText);
+  if (setsHaveNonEmptyDisjointValues(aSec, bSec)) {
+    return true;
+  }
+
+  const aProc = extractProceduralTopics(aText);
+  const bProc = extractProceduralTopics(bText);
+  if (setsHaveNonEmptyDisjointValues(aProc, bProc)) {
+    return true;
+  }
+
+  const aTargets = extractAppealTargets(aText);
+  const bTargets = extractAppealTargets(bText);
+  if (setsHaveNonEmptyDisjointValues(aTargets, bTargets)) {
+    return true;
+  }
+
+  const aActors = extractInstitutionalActors(aText);
+  const bActors = extractInstitutionalActors(bText);
+  if (aActors.size > 0 && bActors.size > 0 && !setsEqual(aActors, bActors)) {
+    return true;
+  }
+
+  // Also compare subject-level actors directly (e.g., State Commission vs Supreme Court)
+  const aSubjActors = extractInstitutionalActors(a.claim.subject);
+  const bSubjActors = extractInstitutionalActors(b.claim.subject);
+  if (aSubjActors.size > 0 && bSubjActors.size > 0 && !setsEqual(aSubjActors, bSubjActors)) {
+    return true;
+  }
+
+  return false;
+}
+
 export function isExceptionClaim(rec: ClaimDetailRecord): boolean {
   return (
     rec.claim.category === "condition_exception" ||
@@ -169,6 +287,9 @@ export function detectActiveContradictions(input: {
         }
         const sharesSection = [...aSectionIds].some((id) => bSectionIds.has(id));
         if (sharesSection) {
+          continue;
+        }
+        if (areSameDocumentProvisionsDistinct(a.rec, b.rec)) {
           continue;
         }
       }
