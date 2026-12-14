@@ -13,6 +13,7 @@ import {
   listKnowledgeRelationships,
   type ChangeAnalysisItem,
   type DocumentItem,
+  type DocumentSourceProvenanceItem,
   type EvidenceSnapshotItem,
   type ImpactFindingItem,
   type KnowledgeRelationshipItem,
@@ -69,10 +70,69 @@ function reviewVariant(status: string) {
 function formatEvidenceLocation(ev: EvidenceSnapshotItem): string {
   const prefix = ev.sectionHeading ? `${ev.sectionHeading} · ` : "";
   if (ev.anchor.kind === "pdf_bbox") {
-    return `${prefix}Page ${String(ev.anchor.pageNo)}`;
+    const span =
+      ev.anchor.charspan && ev.anchor.charspan[1] > ev.anchor.charspan[0]
+        ? ` · chars ${String(ev.anchor.charspan[0])}–${String(ev.anchor.charspan[1])}`
+        : "";
+    return `${prefix}Page ${String(ev.anchor.pageNo)}${span}`;
   }
   const path = ev.anchor.sectionPath.join(" > ");
   return path ? `${prefix}${path}` : `${prefix}${ev.anchor.itemType}`;
+}
+
+function isSafeHttpUrl(raw: string | null | undefined): raw is string {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function formatSourceKindLabel(source?: DocumentSourceProvenanceItem): string {
+  if (!source || source.sourceKind === "upload") return "Manual Upload";
+  if (source.sourceKind === "github") {
+    return source.externalResourceType ? `GitHub · ${source.externalResourceType}` : "GitHub";
+  }
+  return source.externalResourceType
+    ? `Google Drive · ${source.externalResourceType}`
+    : "Google Drive";
+}
+
+function SourceProvenanceBadges({
+  source,
+  labelPrefix,
+}: {
+  source?: DocumentSourceProvenanceItem;
+  labelPrefix?: string;
+}) {
+  if (!source) return null;
+  const kindLabel = formatSourceKindLabel(source);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px]">
+      {labelPrefix && <span className="text-muted-foreground">{labelPrefix}:</span>}
+      <Badge variant="secondary">{kindLabel}</Badge>
+      {source.statusClassification === "proposed_change" && (
+        <Badge variant="warning">Unmerged PR Proposal</Badge>
+      )}
+      {source.commitSha && (
+        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+          {source.commitSha.slice(0, 7)}
+        </span>
+      )}
+      {isSafeHttpUrl(source.canonicalUri) && (
+        <a
+          href={source.canonicalUri}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-primary underline-offset-2 hover:underline"
+        >
+          View source
+        </a>
+      )}
+    </span>
+  );
 }
 
 function EvidenceQuoteList({ label, items }: { label: string; items: EvidenceSnapshotItem[] }) {
@@ -471,9 +531,19 @@ export function PolicyChangesPage() {
                     {selectedAnalysis.newDocumentFilename} (v
                     {String(selectedAnalysis.newVersionNumber)})
                   </CardTitle>
-                  <CardDescription>
-                    Analysis generation #{String(selectedAnalysis.analysisGeneration)} · Mode:{" "}
-                    {selectedAnalysis.aiMode}
+                  <CardDescription className="space-y-1">
+                    <span className="block">
+                      Analysis generation #{String(selectedAnalysis.analysisGeneration)} · Mode:{" "}
+                      {selectedAnalysis.aiMode}
+                    </span>
+                    {(selectedAnalysis.previousSource || selectedAnalysis.newSource) && (
+                      <span className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <SourceProvenanceBadges
+                          source={selectedAnalysis.newSource ?? selectedAnalysis.previousSource}
+                          labelPrefix="Change Source"
+                        />
+                      </span>
+                    )}
                   </CardDescription>
                 </div>
                 <Badge variant={analysisStatusVariant(selectedAnalysis.executionStatus)}>
@@ -720,6 +790,7 @@ export function PolicyChangesPage() {
                             <span className="text-sm font-semibold">
                               {finding.affectedDocumentFilename}
                             </span>
+                            <SourceProvenanceBadges source={finding.affectedSource} />
                             <Badge
                               variant={impactClassificationVariant(finding.impactClassification)}
                             >
@@ -817,7 +888,7 @@ export function PolicyChangesPage() {
                           {finding.confidenceRationale && (
                             <p>
                               <span className="font-semibold text-foreground">
-                                Heuristic Certainty:
+                                Heuristic Score:
                               </span>{" "}
                               {finding.confidenceRationale}
                             </p>

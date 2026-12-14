@@ -170,6 +170,18 @@ export interface ConfidenceFactorsItem {
   relationshipDirectness: "direct" | "indirect" | "uncertain";
 }
 
+export interface DocumentSourceProvenanceItem {
+  sourceKind: "upload" | "google_drive" | "github";
+  connectorType: string | null;
+  connectionName: string | null;
+  externalResourceId: string | null;
+  externalResourceType: string | null;
+  canonicalUri: string | null;
+  commitSha: string | null;
+  syncState: string | null;
+  statusClassification: string | null;
+}
+
 export interface ImpactFindingItem {
   id: string;
   organizationId?: string;
@@ -180,6 +192,7 @@ export interface ImpactFindingItem {
   affectedDocumentFilename: string;
   affectedClaimId: string;
   affectedClaimStatement: string | null;
+  affectedSource?: DocumentSourceProvenanceItem;
   impactClassification: "confirmed_outdated" | "potentially_affected" | "related_unaffected";
   impactCategory?: string;
   relationshipType?: "direct" | "indirect" | "uncertain";
@@ -219,6 +232,8 @@ export interface ChangeAnalysisItem {
   newDocumentFilename: string;
   previousVersionNumber: number;
   newVersionNumber: number;
+  previousSource?: DocumentSourceProvenanceItem;
+  newSource?: DocumentSourceProvenanceItem;
   previousExtractionRunId: string;
   newExtractionRunId: string;
   analysisGeneration: number;

@@ -1173,6 +1173,8 @@ describe("App navigation, health status, and documents page", () => {
     expect(screen.getByText(/Unchanged: 2/i)).toBeInTheDocument();
     expect(screen.getByText(/Superseded Claims: 1/i)).toBeInTheDocument();
     expect(screen.getByText(/Contradictions: 1/i)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Heuristic Score:/i)).length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText(/Review History \(1\)/i)).toBeInTheDocument();
     expect(await screen.findByText(/Detected Contradictions \(1\)/i)).toBeInTheDocument();
     expect(screen.getByText("Cross-document")).toBeInTheDocument();
     expect(screen.getByText(/Conflicting numeric deadline \(14 vs 7\)/i)).toBeInTheDocument();
