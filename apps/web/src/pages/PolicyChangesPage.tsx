@@ -746,8 +746,7 @@ export function PolicyChangesPage() {
                             )}
                             {finding.confidence !== null && (
                               <span className="font-mono text-muted-foreground">
-                                {String(Math.round(finding.confidence * 100))}/100 heuristic
-                                certainty
+                                {String(Math.round(finding.confidence * 100))}/100 heuristic score
                               </span>
                             )}
                           </div>
@@ -932,82 +931,90 @@ export function PolicyChangesPage() {
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">
-                  Detected Cross-Document Contradictions ({String(contradictions.length)})
+                  Detected Contradictions ({String(contradictions.length)})
                 </CardTitle>
                 <CardDescription>
-                  Conflicting active obligations identified across organizational documents with
-                  source evidence.
+                  Conflicting active obligations identified within a document or across
+                  organizational documents with source evidence.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3 text-xs">
-                {contradictions.map((contra) => (
-                  <div key={contra.id} className="space-y-2 rounded-md border border-border p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="destructive">contradicts_claim</Badge>
-                        <Badge variant={contra.status === "confirmed" ? "success" : "warning"}>
-                          {contra.status === "confirmed" ? "Verified" : contra.status}
-                        </Badge>
-                        {contra.confidence !== null && (
-                          <span className="font-mono text-muted-foreground">
-                            {String(Math.round(contra.confidence * 100))}% confidence
-                          </span>
+                {contradictions.map((contra) => {
+                  const isInternalConflict =
+                    contra.sourceDocumentId !== null &&
+                    contra.sourceDocumentId === contra.targetDocumentId;
+                  return (
+                    <div key={contra.id} className="space-y-2 rounded-md border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="destructive">contradicts_claim</Badge>
+                          <Badge variant="secondary">
+                            {isInternalConflict ? "Internal conflict" : "Cross-document"}
+                          </Badge>
+                          <Badge variant={contra.status === "confirmed" ? "success" : "warning"}>
+                            {contra.status === "confirmed" ? "Verified" : contra.status}
+                          </Badge>
+                          {contra.confidence !== null && (
+                            <span className="font-mono text-muted-foreground">
+                              {String(Math.round(contra.confidence * 100))}/100 heuristic score
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="outline"
+                            className="px-2 py-1 text-xs"
+                            disabled={contra.status === "confirmed"}
+                            onClick={() => {
+                              void decideKnowledgeRelationship(contra.id, "confirmed").then(
+                                (updated) => {
+                                  setContradictions((prev) =>
+                                    prev.map((item) => (item.id === updated.id ? updated : item)),
+                                  );
+                                },
+                              );
+                            }}
+                          >
+                            Confirm
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="px-2 py-1 text-xs"
+                            disabled={contra.status === "rejected"}
+                            onClick={() => {
+                              void decideKnowledgeRelationship(contra.id, "rejected").then(
+                                (updated) => {
+                                  setContradictions((prev) =>
+                                    prev.map((item) => (item.id === updated.id ? updated : item)),
+                                  );
+                                },
+                              );
+                            }}
+                          >
+                            Dismiss
+                          </Button>
+                        </div>
+                      </div>
+                      {contra.rationale && (
+                        <p className="text-muted-foreground">{contra.rationale}</p>
+                      )}
+                      <div className="grid gap-2 md:grid-cols-2">
+                        {contra.sourceClaimStatement && (
+                          <div className="rounded border border-border bg-muted/20 p-2">
+                            <span className="font-semibold">Claim A: </span>
+                            {contra.sourceClaimStatement}
+                          </div>
+                        )}
+                        {contra.targetClaimStatement && (
+                          <div className="rounded border border-border bg-muted/20 p-2">
+                            <span className="font-semibold">Claim B: </span>
+                            {contra.targetClaimStatement}
+                          </div>
                         )}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          variant="outline"
-                          className="px-2 py-1 text-xs"
-                          disabled={contra.status === "confirmed"}
-                          onClick={() => {
-                            void decideKnowledgeRelationship(contra.id, "confirmed").then(
-                              (updated) => {
-                                setContradictions((prev) =>
-                                  prev.map((item) => (item.id === updated.id ? updated : item)),
-                                );
-                              },
-                            );
-                          }}
-                        >
-                          Confirm
-                        </Button>
-                        <Button
-                          variant="outline"
-                          className="px-2 py-1 text-xs"
-                          disabled={contra.status === "rejected"}
-                          onClick={() => {
-                            void decideKnowledgeRelationship(contra.id, "rejected").then(
-                              (updated) => {
-                                setContradictions((prev) =>
-                                  prev.map((item) => (item.id === updated.id ? updated : item)),
-                                );
-                              },
-                            );
-                          }}
-                        >
-                          Dismiss
-                        </Button>
-                      </div>
                     </div>
-                    {contra.rationale && (
-                      <p className="text-muted-foreground">{contra.rationale}</p>
-                    )}
-                    <div className="grid gap-2 md:grid-cols-2">
-                      {contra.sourceClaimStatement && (
-                        <div className="rounded border border-border bg-muted/20 p-2">
-                          <span className="font-semibold">Claim A: </span>
-                          {contra.sourceClaimStatement}
-                        </div>
-                      )}
-                      {contra.targetClaimStatement && (
-                        <div className="rounded border border-border bg-muted/20 p-2">
-                          <span className="font-semibold">Claim B: </span>
-                          {contra.targetClaimStatement}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </CardContent>
             </Card>
           )}
