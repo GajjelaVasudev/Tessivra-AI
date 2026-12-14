@@ -18,6 +18,21 @@ export interface GitHubRepositorySummary extends GitHubRepoSelection {
   pushedAt: string | null;
 }
 
+export interface GitHubSyncRunSummary {
+  id: string;
+  syncMode: string;
+  status: string;
+  itemsSeen: number;
+  itemsIngested: number;
+  itemsSkipped: number;
+  itemsFailed: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+}
+
 export interface GitHubConnectionItem {
   id: string;
   organizationId: string;
@@ -41,6 +56,7 @@ export interface GitHubConnectionItem {
   lastErrorMessage: string | null;
   createdAt: string;
   updatedAt: string;
+  recentRuns?: GitHubSyncRunSummary[];
 }
 
 export interface GitHubIntegrationStatus {

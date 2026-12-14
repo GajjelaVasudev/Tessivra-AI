@@ -66,6 +66,27 @@ function mockBaseFetch(
       );
     }
 
+    if (url.endsWith("/api/integrations/github/status")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            configured: false,
+            webhookConfigured: false,
+            appSlug: null,
+            callbackUrl: "http://localhost:4000/api/integrations/github/install/callback",
+            requiredPermissions: [
+              "metadata:read",
+              "contents:read",
+              "pull_requests:read",
+              "issues:read",
+            ],
+            connections: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
     if (url.endsWith("/api/integrations/connectors")) {
       return Promise.resolve(
         new Response(
@@ -1201,5 +1222,232 @@ describe("App navigation, health status, and documents page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Disconnect$/i }));
     expect(await screen.findByText(/Disconnected "Corporate Policy Drive"/i)).toBeInTheDocument();
+    expect(await screen.findByText("GitHub App (Read-Only)")).toBeInTheDocument();
+  });
+
+  it("displays mounted GitHub integration panel with repo selection, sync, and disconnect", async () => {
+    mockBaseFetch([]);
+    let ghConnection = {
+      id: "22222222-2222-4222-8222-222222222222",
+      organizationId: "org-test",
+      connectionName: "GitHub (acme-org)",
+      installationId: "999",
+      status: "active",
+      config: {
+        installationId: "999",
+        selectedRepositories: [],
+        sourceTypes: ["docs", "pull_requests", "issues"],
+        docExtensions: [".md", ".mdx", ".txt"],
+        includePaths: [],
+        excludePaths: ["node_modules/"],
+        historyWindowDays: 30,
+        maxFileBytes: 1048576,
+        maxCommitsPerRepo: 50,
+      },
+      lastSyncAt: null,
+      lastSyncAttemptAt: null,
+      lastErrorCode: null,
+      lastErrorMessage: null,
+      createdAt: "2026-12-14T00:00:00.000Z",
+      updatedAt: "2026-12-14T00:00:00.000Z",
+      recentRuns: [] as Array<{
+        id: string;
+        syncMode: string;
+        status: string;
+        itemsSeen: number;
+        itemsIngested: number;
+        itemsSkipped: number;
+        itemsFailed: number;
+        errorCode: string | null;
+        errorMessage: string | null;
+        startedAt: string | null;
+        completedAt: string | null;
+        createdAt: string;
+      }>,
+    };
+
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/integrations/github/status")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              configured: true,
+              webhookConfigured: true,
+              appSlug: "tessivra-app",
+              callbackUrl: "http://localhost:4000/api/integrations/github/install/callback",
+              requiredPermissions: ["metadata:read", "contents:read"],
+              connections: [ghConnection],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      if (
+        url.endsWith(
+          "/api/integrations/github/connections/22222222-2222-4222-8222-222222222222/repositories",
+        ) &&
+        (!init?.method || init.method === "GET")
+      ) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              repositories: [
+                {
+                  id: 500,
+                  owner: "acme-org",
+                  name: "policies",
+                  fullName: "acme-org/policies",
+                  defaultBranch: "main",
+                  private: true,
+                  visibility: "private",
+                  htmlUrl: "https://github.com/acme-org/policies",
+                  archived: false,
+                  pushedAt: null,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      if (
+        url.endsWith(
+          "/api/integrations/github/connections/22222222-2222-4222-8222-222222222222/repositories",
+        ) &&
+        init?.method === "PUT"
+      ) {
+        const parsed = JSON.parse(typeof init.body === "string" ? init.body : "{}") as {
+          selectedRepositories?: typeof ghConnection.config.selectedRepositories;
+        };
+        ghConnection = {
+          ...ghConnection,
+          config: {
+            ...ghConnection.config,
+            selectedRepositories: parsed.selectedRepositories ?? [],
+          },
+        };
+        return Promise.resolve(
+          new Response(JSON.stringify({ connection: ghConnection }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      if (
+        url.endsWith(
+          "/api/integrations/github/connections/22222222-2222-4222-8222-222222222222/sync",
+        ) &&
+        init?.method === "POST"
+      ) {
+        const run = {
+          id: "run-gh-1234",
+          syncMode: "initial",
+          status: "queued",
+          itemsSeen: 0,
+          itemsIngested: 0,
+          itemsSkipped: 0,
+          itemsFailed: 0,
+          errorCode: null,
+          errorMessage: null,
+          startedAt: null,
+          completedAt: null,
+          createdAt: "2026-12-14T00:00:00.000Z",
+        };
+        ghConnection = { ...ghConnection, recentRuns: [run] };
+        return Promise.resolve(
+          new Response(JSON.stringify({ run }), {
+            status: 202,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      if (
+        url.endsWith(
+          "/api/integrations/github/connections/22222222-2222-4222-8222-222222222222/disconnect",
+        ) &&
+        init?.method === "POST"
+      ) {
+        ghConnection = { ...ghConnection, status: "disconnected", recentRuns: [] };
+        return Promise.resolve(
+          new Response(JSON.stringify({ connection: ghConnection }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return baseFetch(input, init);
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Integrations/i }));
+
+    expect(await screen.findByText("GitHub (acme-org)")).toBeInTheDocument();
+    expect(screen.getByText(/installation #999/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Configure repos/i }));
+    const repoCheckbox = await screen.findByLabelText(/acme-org\/policies/i);
+    fireEvent.click(repoCheckbox);
+    fireEvent.click(screen.getByRole("button", { name: /Save selection/i }));
+    expect(await screen.findByText(/Saved 1 selected repository/i)).toBeInTheDocument();
+    expect(await screen.findByText(/acme-org\/policies \(private, main\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Run initial sync/i }));
+    expect(await screen.findByText(/Queued initial GitHub sync/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Disconnect GitHub/i }));
+    expect(await screen.findByText(/GitHub connection disconnected/i)).toBeInTheDocument();
+  });
+
+  it("disables GitHub management controls for non-admin reviewer role", async () => {
+    mockBaseFetch([]);
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/session/context")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              user: { id: "user-rev", email: "reviewer@tessivra.local", name: "Reviewer" },
+              activeOrganization: {
+                id: "org-test",
+                name: "Acme Org",
+                slug: "acme-org",
+                role: "reviewer",
+              },
+              memberships: [
+                {
+                  organizationId: "org-test",
+                  name: "Acme Org",
+                  slug: "acme-org",
+                  role: "reviewer",
+                },
+              ],
+              permissions: {
+                document: ["read"],
+                claim: ["read", "review"],
+                change: ["read", "review"],
+                knowledge: ["read", "review"],
+                integration: ["read"],
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return baseFetch(input, init);
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Integrations/i }));
+
+    expect(
+      await screen.findByText(/Read-only view: organization owner or admin permissions/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Connect GitHub/i })).toBeDisabled();
   });
 });

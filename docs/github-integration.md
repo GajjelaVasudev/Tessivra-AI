@@ -74,3 +74,48 @@ Every ingested item preserves its canonical GitHub `html_url`, commit SHA, branc
 - **Revocation & deletion:** `installation` `deleted`/`suspend` events immediately stop sync and preserve historical knowledge.
 - **Known MVP limitation:** Access control is currently **organization-scoped** (admin-selected repositories). Per-user GitHub identity/team ACL parity is deferred to a later milestone. GitHub Discussions are also deferred.
 - **Pending live prerequisite:** Live end-to-end installation testing requires registering a real GitHub App and configuring `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET`.
+
+## 7. Local Development Configuration
+
+1. **Create a GitHub App** in your GitHub Organization or Personal Developer Settings (`Settings -> Developer settings -> GitHub Apps -> New GitHub App`):
+   - **GitHub App name:** e.g. `Tessivra Local Dev`
+   - **Homepage URL:** `http://localhost:5173`
+   - **Callback URL (Setup URL):** `http://localhost:4000/api/integrations/github/install/callback`
+   - **Redirect on update:** Checked (recommended so `setup_action=update` returns cleanly)
+   - **Webhook Active:** Checked
+   - **Webhook URL:** HTTPS tunnel forwarding to `http://localhost:4000/api/integrations/github/webhook` (e.g. `https://<your-tunnel>.trycloudflare.com/api/integrations/github/webhook` or `ngrok`)
+   - **Webhook secret:** Generate a random 32+ character string (`openssl rand -hex 32`)
+   - **Permissions (Repository permissions):**
+     - **Metadata:** Read-only
+     - **Contents:** Read-only
+     - **Pull requests:** Read-only
+     - **Issues:** Read-only
+     - Leave all other permissions as **No access**.
+   - **Subscribe to events:** `Installation target` / `Meta`, `Installation repositories`, `Push`, `Pull request`, `Issues`, `Issue comment`.
+   - Generate and download a private key (`.pem`), then format newlines as `\n` for `.env` or set multi-line quoting.
+
+2. **Set `.env` (backend-only — never commit secrets):**
+   ```env
+   GITHUB_APP_ID=123456
+   GITHUB_APP_SLUG=tessivra-local-dev
+   GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
+   GITHUB_WEBHOOK_SECRET="<32+ char webhook secret>"
+   GITHUB_APP_CALLBACK_URL=http://localhost:4000/api/integrations/github/install/callback
+   GITHUB_STATE_SECRET="<32+ char state signing secret>"
+   ```
+
+3. **Start services:**
+   ```bash
+   docker compose up -d postgres docling
+   npm run dev
+   ```
+
+## 8. Live Verification Procedure
+
+1. Open `http://localhost:5173`, sign in as an organization **owner** or **admin**, and open **Integrations**.
+2. In the **GitHub App (Read-Only)** panel, confirm the badge reads **Configured** and click **Connect GitHub**.
+3. Authorize installation on a sandbox GitHub repository and confirm redirect back to `/integrations?github=connected`.
+4. Click **Configure repos**, select your sandbox repository, keep **Documentation**, **Pull Requests**, and **Issues** checked, and click **Save selection**.
+5. Click **Run initial sync**, confirm the queued job runs via `pg-boss` (`ingest.integration`), transitions `queued` -> `running` -> `succeeded`, and imports Markdown/TXT/PR/Issue resources into **Documents** -> **Claims Review**.
+6. Merge or update a PR/Markdown file in the sandbox repo; confirm webhook delivery (`POST /api/integrations/github/webhook`) returns HTTP `200`, deduplicates repeated deliveries, triggers incremental ingestion, and creates a new document version available in **Policy Changes**.
+7. Click **Disconnect GitHub** (or uninstall the App on GitHub) and confirm sync stops while previously extracted claims, evidence, and human decisions remain preserved.

@@ -10,6 +10,7 @@ import {
   Shield,
   Unplug,
 } from "lucide-react";
+import { GitHubIntegrationPanel } from "@/components/GitHubIntegrationPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -870,6 +871,8 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
           </CardContent>
         </Card>
       </div>
+
+      <GitHubIntegrationPanel canManage={canManage} />
     </div>
   );
 }

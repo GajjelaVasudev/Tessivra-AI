@@ -22,11 +22,16 @@ const ALL_SOURCE_TYPES: Array<{ id: GitHubSourceType; label: string }> = [
   { id: "commits", label: "Recent Commits" },
 ];
 
-export function GitHubIntegrationPanel() {
+export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
   const [status, setStatus] = useState<GitHubIntegrationStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("github") === "connected"
+      ? "GitHub App installation connected. Select repositories to begin syncing."
+      : null;
+  });
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [editingConnId, setEditingConnId] = useState<string | null>(null);
@@ -37,8 +42,10 @@ export function GitHubIntegrationPanel() {
   );
   const [historyWindowDays, setHistoryWindowDays] = useState(30);
 
-  const loadStatus = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
+  const loadStatus = useCallback(async (signal?: AbortSignal, silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const data = await getGitHubStatus(signal);
@@ -48,7 +55,9 @@ export function GitHubIntegrationPanel() {
       if (signal?.aborted) return;
       setError(err instanceof Error ? err.message : "Failed to load GitHub integration status.");
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal?.aborted && !silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -59,6 +68,23 @@ export function GitHubIntegrationPanel() {
       controller.abort();
     };
   }, [loadStatus]);
+
+  const hasActiveRun =
+    status?.connections.some((conn) =>
+      (conn.recentRuns ?? []).some((run) => run.status === "queued" || run.status === "running"),
+    ) ?? false;
+
+  useEffect(() => {
+    if (!hasActiveRun) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void loadStatus(controller.signal, true);
+    }, 1500);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [hasActiveRun, loadStatus]);
 
   const handleConnect = async () => {
     setError(null);
@@ -116,7 +142,7 @@ export function GitHubIntegrationPanel() {
       });
       setEditingConnId(null);
       setNotice(`Saved ${String(chosen.length)} selected repository(ies).`);
-      await loadStatus();
+      await loadStatus(undefined, true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to save repository selection.");
     } finally {
@@ -131,7 +157,7 @@ export function GitHubIntegrationPanel() {
     try {
       const { run } = await triggerGitHubSync(connId, mode);
       setNotice(`Queued ${run.syncMode} GitHub sync (run ${run.id.slice(0, 8)}).`);
-      await loadStatus();
+      await loadStatus(undefined, true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to queue GitHub sync.");
     } finally {
@@ -146,7 +172,7 @@ export function GitHubIntegrationPanel() {
     try {
       await disconnectGitHubConnection(connId);
       setNotice("GitHub connection disconnected. Historical knowledge remains preserved.");
-      await loadStatus();
+      await loadStatus(undefined, true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to disconnect GitHub connection.");
     } finally {
@@ -172,7 +198,7 @@ export function GitHubIntegrationPanel() {
               </Badge>
             )}
             <Button
-              disabled={!status?.configured || loading}
+              disabled={!canManage || !status?.configured || loading}
               onClick={() => {
                 void handleConnect();
               }}
@@ -183,6 +209,13 @@ export function GitHubIntegrationPanel() {
         </div>
       </CardHeader>
       <CardContent className="space-y-4 text-xs">
+        {!canManage && (
+          <p className="text-muted-foreground">
+            Read-only view: organization owner or admin permissions are required to install,
+            configure repositories, or trigger GitHub synchronization.
+          </p>
+        )}
+
         {error && (
           <div className="rounded border border-destructive/40 bg-destructive/10 p-2 text-destructive">
             {error}
@@ -192,6 +225,10 @@ export function GitHubIntegrationPanel() {
           <div className="rounded border border-border bg-muted/40 p-2 text-foreground">
             {notice}
           </div>
+        )}
+
+        {loading && !status && (
+          <p className="text-muted-foreground">Loading GitHub integration status...</p>
         )}
 
         {status && !status.configured && (
@@ -237,41 +274,43 @@ export function GitHubIntegrationPanel() {
                   </span>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="outline"
-                  disabled={busyId === conn.id || conn.status !== "active"}
-                  onClick={() => {
-                    void openRepoSelector(conn);
-                  }}
-                >
-                  Configure repos
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={
-                    busyId === conn.id ||
-                    conn.status !== "active" ||
-                    conn.config.selectedRepositories.length === 0
-                  }
-                  onClick={() => {
-                    void handleSync(conn.id, conn.lastSyncAt ? "incremental" : "initial");
-                  }}
-                >
-                  {conn.lastSyncAt ? "Sync incremental" : "Run initial sync"}
-                </Button>
-                {conn.status !== "disconnected" && (
+              {canManage && (
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     variant="outline"
-                    disabled={busyId === conn.id}
+                    disabled={busyId === conn.id || conn.status !== "active"}
                     onClick={() => {
-                      void handleDisconnect(conn.id);
+                      void openRepoSelector(conn);
                     }}
                   >
-                    Disconnect
+                    Configure repos
                   </Button>
-                )}
-              </div>
+                  <Button
+                    variant="outline"
+                    disabled={
+                      busyId === conn.id ||
+                      conn.status !== "active" ||
+                      conn.config.selectedRepositories.length === 0
+                    }
+                    onClick={() => {
+                      void handleSync(conn.id, conn.lastSyncAt ? "incremental" : "initial");
+                    }}
+                  >
+                    {conn.lastSyncAt ? "Sync incremental" : "Run initial sync"}
+                  </Button>
+                  {conn.status !== "disconnected" && (
+                    <Button
+                      variant="outline"
+                      disabled={busyId === conn.id}
+                      onClick={() => {
+                        void handleDisconnect(conn.id);
+                      }}
+                    >
+                      Disconnect GitHub
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-4 text-muted-foreground">
@@ -298,7 +337,56 @@ export function GitHubIntegrationPanel() {
               </div>
             )}
 
-            {editingConnId === conn.id && (
+            {(conn.recentRuns?.length ?? 0) > 0 && (
+              <div className="space-y-1">
+                <p className="font-medium text-muted-foreground">
+                  Recent GitHub Sync Runs
+                  {hasActiveRun && <span className="ml-2 text-primary">(Sync in progress...)</span>}
+                </p>
+                {conn.recentRuns?.slice(0, 3).map((run) => (
+                  <div
+                    key={run.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/30 px-2 py-1"
+                  >
+                    <span className="font-mono">
+                      {run.syncMode} · {String(run.itemsSeen)} seen · {String(run.itemsIngested)}{" "}
+                      ingested · {String(run.itemsSkipped)} skipped · {String(run.itemsFailed)}{" "}
+                      failed
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {canManage &&
+                        (run.status === "failed" || run.status === "partial_failure") &&
+                        (run.syncMode === "initial" || run.syncMode === "incremental") && (
+                          <Button
+                            variant="outline"
+                            className="h-5 px-2 text-[11px]"
+                            onClick={() => {
+                              void handleSync(conn.id, run.syncMode as "initial" | "incremental");
+                            }}
+                          >
+                            Retry
+                          </Button>
+                        )}
+                      <Badge
+                        variant={
+                          run.status === "succeeded"
+                            ? "success"
+                            : run.status === "failed"
+                              ? "destructive"
+                              : run.status === "partial_failure"
+                                ? "warning"
+                                : "secondary"
+                        }
+                      >
+                        {run.status}
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {editingConnId === conn.id && canManage && (
               <div className="space-y-3 rounded border border-border bg-muted/10 p-3">
                 <div className="space-y-1">
                   <p className="font-semibold text-foreground">Select repositories</p>
