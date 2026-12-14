@@ -3,7 +3,7 @@ import { fileTypeFromBuffer } from "file-type";
 import type { DocumentMimeType } from "../db/schema.js";
 import { AppError } from "../middleware/error-handler.js";
 
-export type AllowedExtension = "pdf" | "docx" | "doc" | "txt" | "csv";
+export type AllowedExtension = "pdf" | "docx" | "doc" | "txt" | "csv" | "md";
 
 const EXTENSION_TO_MIME: Record<AllowedExtension, DocumentMimeType> = {
   pdf: "application/pdf",
@@ -11,6 +11,7 @@ const EXTENSION_TO_MIME: Record<AllowedExtension, DocumentMimeType> = {
   doc: "application/msword",
   txt: "text/plain",
   csv: "text/csv",
+  md: "text/markdown",
 };
 
 // Reject directory separators, traversal tokens, Windows reserved chars, and ASCII control chars
@@ -49,16 +50,23 @@ export function sanitizeAndValidateFilename(rawName: string): {
     throw new AppError(
       400,
       "UNSUPPORTED_FILE_TYPE",
-      "File must have a supported extension (.pdf, .docx, .doc, .txt, .csv)",
+      "File must have a supported extension (.pdf, .docx, .doc, .txt, .csv, .md)",
     );
   }
 
   const ext = trimmed.slice(lastDot + 1).toLowerCase();
-  if (ext !== "pdf" && ext !== "docx" && ext !== "doc" && ext !== "txt" && ext !== "csv") {
+  if (
+    ext !== "pdf" &&
+    ext !== "docx" &&
+    ext !== "doc" &&
+    ext !== "txt" &&
+    ext !== "csv" &&
+    ext !== "md"
+  ) {
     throw new AppError(
       400,
       "UNSUPPORTED_FILE_TYPE",
-      "Unsupported file extension. Allowed formats: PDF, DOCX, DOC, TXT, CSV",
+      "Unsupported file extension. Allowed formats: PDF, DOCX, DOC, TXT, CSV, MD",
     );
   }
 

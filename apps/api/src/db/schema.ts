@@ -33,6 +33,7 @@ export const ALLOWED_DOCUMENT_MIME_TYPES = [
   "application/msword",
   "text/plain",
   "text/csv",
+  "text/markdown",
 ] as const;
 
 export const DOCUMENT_STATUSES = [

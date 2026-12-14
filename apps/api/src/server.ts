@@ -157,23 +157,24 @@ async function bootstrap(): Promise<void> {
         return docRows[0];
       });
       if (!docRow) return;
-      await runWithTenantTransaction(rawAppDb, docRow.organizationId, async () => {
-        await knowledgeService.syncDocumentKnowledge({ documentId, extractionRunId: runId });
-        if (docRow.previousVersionId) {
-          try {
-            await changeService.triggerComparison({
-              organizationId: docRow.organizationId,
-              previousDocumentId: docRow.previousVersionId,
-              newDocumentId: documentId,
-            });
-          } catch (cmpErr: unknown) {
-            const msg = cmpErr instanceof Error ? cmpErr.message : "Auto-comparison skipped";
-            console.warn(
-              `[tessivra-api] Automatic v1->v2 change detection skipped for ${documentId}: ${msg}`,
-            );
-          }
+      await runWithTenantTransaction(rawAppDb, docRow.organizationId, () =>
+        knowledgeService.syncDocumentKnowledge({ documentId, extractionRunId: runId }),
+      );
+      if (docRow.previousVersionId) {
+        try {
+          await changeService.triggerComparison({
+            organizationId: docRow.organizationId,
+            previousDocumentId: docRow.previousVersionId,
+            newDocumentId: documentId,
+            runInOrgScope: (fn) => runWithTenantTransaction(rawAppDb, docRow.organizationId, fn),
+          });
+        } catch (cmpErr: unknown) {
+          const msg = cmpErr instanceof Error ? cmpErr.message : "Auto-comparison skipped";
+          console.warn(
+            `[tessivra-api] Automatic v1->v2 change detection skipped for ${documentId}: ${msg}`,
+          );
         }
-      });
+      }
     },
   });
   await extractWorker.registerWithBoss(boss);

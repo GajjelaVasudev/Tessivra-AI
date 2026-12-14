@@ -24,6 +24,7 @@ ALLOWED_MIME_TO_EXT: dict[str, str] = {
     "application/msword": ".doc",
     "text/plain": ".txt",
     "text/csv": ".csv",
+    "text/markdown": ".md",
 }
 
 ALLOWED_EXT_TO_MIME: dict[str, str] = {v: k for k, v in ALLOWED_MIME_TO_EXT.items()}
@@ -118,7 +119,7 @@ def resolve_effective_mime(filename: str, declared_mime: str | None) -> str:
         raise SidecarParseException(
             400,
             "UNSUPPORTED_FORMAT",
-            f"Unsupported file extension '{ext or '<none>'}'; only PDF, DOCX, DOC, TXT, and CSV are allowed",
+            f"Unsupported file extension '{ext or '<none>'}'; only PDF, DOCX, DOC, TXT, CSV, and MD are allowed",
         )
     expected_mime = ALLOWED_EXT_TO_MIME[ext]
     if declared_mime and declared_mime.strip() and declared_mime.strip() != expected_mime:
@@ -513,7 +514,7 @@ def parse_document_bytes(
 
     effective_mime = resolve_effective_mime(filename, declared_mime)
 
-    if effective_mime == "text/plain":
+    if effective_mime in ("text/plain", "text/markdown"):
         return _parse_txt_content(raw_bytes, settings)
 
     if effective_mime == "text/csv":

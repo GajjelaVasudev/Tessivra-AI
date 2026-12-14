@@ -557,7 +557,10 @@ export class IntegrationWorker {
         sourceModifiedAt: resource.sourceModifiedAt,
         syncState: resource.deleted ? "deleted" : resource.accessLost ? "access_lost" : "excluded",
         aclSnapshot: resource.accessLost || resource.excluded ? [] : resource.aclPrincipals,
-        metadataJson: resource.metadata,
+        metadataJson: {
+          ...(existing?.metadataJson ?? {}),
+          ...resource.metadata,
+        },
       });
       return { skippedUnchanged: Boolean(resource.excluded), excluded: Boolean(resource.excluded) };
     }

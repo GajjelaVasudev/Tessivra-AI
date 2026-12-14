@@ -100,6 +100,7 @@ function formatDocResource(input: {
     contentBytes: Buffer.from(wrapped, "utf8"),
     metadata: {
       provider: "github",
+      logicalTitle: `${input.repo.fullName}/${input.filePath}`,
       repositoryId: input.repo.id,
       repositoryFullName: input.repo.fullName,
       repositoryVisibility: input.repo.visibility,
@@ -167,6 +168,7 @@ function formatPullRequestResource(input: {
     contentBytes: Buffer.from(wrapped, "utf8"),
     metadata: {
       provider: "github",
+      logicalTitle: `${input.repo.fullName}/pull/${String(input.pr.number)}`,
       repositoryId: input.repo.id,
       repositoryFullName: input.repo.fullName,
       repositoryVisibility: input.repo.visibility,
@@ -222,6 +224,7 @@ function formatIssueResource(input: {
     contentBytes: Buffer.from(wrapped, "utf8"),
     metadata: {
       provider: "github",
+      logicalTitle: `${input.repo.fullName}/issues/${String(input.issue.number)}`,
       repositoryId: input.repo.id,
       repositoryFullName: input.repo.fullName,
       repositoryVisibility: input.repo.visibility,
@@ -274,6 +277,7 @@ function formatCommitResource(input: {
     contentBytes: Buffer.from(wrapped, "utf8"),
     metadata: {
       provider: "github",
+      logicalTitle: `${input.repo.fullName}/commit/${input.commit.sha}`,
       repositoryId: input.repo.id,
       repositoryFullName: input.repo.fullName,
       repositoryVisibility: input.repo.visibility,

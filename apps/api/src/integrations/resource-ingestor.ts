@@ -38,16 +38,21 @@ export function createIntegrationResourceIngestor(deps: {
     }
 
     try {
+      const logicalTitle =
+        typeof resource.metadata.logicalTitle === "string" && resource.metadata.logicalTitle.trim()
+          ? resource.metadata.logicalTitle.trim()
+          : typeof resource.metadata.driveFileName === "string" &&
+              resource.metadata.driveFileName.trim()
+            ? resource.metadata.driveFileName.trim()
+            : resource.externalResourceId || resource.title;
+
       const uploaded = await deps.documentService.uploadDocument({
         organizationId,
         originalFilename: resource.title,
         declaredMimeType: resource.mimeType,
         buffer: resource.contentBytes,
         ...(existingDocumentId ? { previousDocumentId: existingDocumentId } : {}),
-        logicalTitle:
-          typeof resource.metadata.driveFileName === "string"
-            ? resource.metadata.driveFileName
-            : resource.title,
+        logicalTitle,
       });
 
       return {
