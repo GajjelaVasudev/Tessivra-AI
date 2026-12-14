@@ -242,14 +242,21 @@ function shareStrongTopic(
  * non-overlapping effective date intervals.
  */
 export function detectActiveContradictions(input: {
-  claims: Array<ClaimDetailRecord & { documentVersionNumber?: number }>;
+  claims: Array<
+    ClaimDetailRecord & {
+      documentVersionNumber?: number;
+      sourceClassification?: string | null;
+      sourceSyncState?: string | null;
+    }
+  >;
   supersededClaimIds?: Set<string>;
 }): ContradictionPairResult[] {
   const results: ContradictionPairResult[] = [];
   const seenPairs = new Set<string>();
   const supersededIds = input.supersededClaimIds ?? new Set<string>();
 
-  // Only compare grounded, non-rejected, non-superseded active claims
+  // Only compare grounded, non-rejected, non-superseded, implemented active claims (exclude
+  // unmerged GitHub PR proposals and deleted/access-lost external resources)
   const candidates = input.claims.filter(
     (c) =>
       c.evidence.length > 0 &&
@@ -257,6 +264,9 @@ export function detectActiveContradictions(input: {
       c.claim.isActive &&
       c.claim.temporalStatus !== "superseded" &&
       c.claim.temporalStatus !== "historical" &&
+      c.sourceClassification !== "proposed_change" &&
+      c.sourceSyncState !== "deleted" &&
+      c.sourceSyncState !== "access_lost" &&
       !supersededIds.has(c.claim.id),
   );
 

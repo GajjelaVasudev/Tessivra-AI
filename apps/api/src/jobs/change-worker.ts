@@ -126,11 +126,15 @@ export class PolicyChangeAnalysisWorker {
             ...claim.newClaims.map((c) => ({
               ...c,
               documentVersionNumber: claim.newDocument.versionNumber,
+              sourceClassification: claim.newSource?.statusClassification ?? null,
+              sourceSyncState: claim.newSource?.syncState ?? null,
             })),
             ...claim.candidateDocuments.flatMap((doc) =>
               doc.claims.map((c) => ({
                 ...c,
                 documentVersionNumber: doc.document.versionNumber,
+                sourceClassification: doc.sourceProvenance?.statusClassification ?? null,
+                sourceSyncState: doc.sourceProvenance?.syncState ?? null,
               })),
             ),
           ],

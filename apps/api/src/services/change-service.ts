@@ -1,4 +1,5 @@
 import type { GeminiMode } from "../config/env.js";
+import type { DocumentSourceProvenance } from "../impact/impact-analyzer.js";
 import type {
   ChangeAnalysisDetailRecord,
   ChangeAnalysisRepository,
@@ -60,6 +61,7 @@ export interface ImpactFindingDto {
   affectedDocumentFilename: string;
   affectedClaimId: string;
   affectedClaimStatement: string | null;
+  affectedSource?: DocumentSourceProvenance;
   impactClassification: string;
   impactCategory: string;
   relationshipType: string;
@@ -100,6 +102,8 @@ export interface ChangeAnalysisDto {
   newDocumentFilename: string;
   previousVersionNumber: number;
   newVersionNumber: number;
+  previousSource?: DocumentSourceProvenance;
+  newSource?: DocumentSourceProvenance;
   previousExtractionRunId: string;
   newExtractionRunId: string;
   analysisGeneration: number;
@@ -172,6 +176,7 @@ export function toImpactFindingDto(record: ImpactFindingDetailRecord): ImpactFin
     affectedDocumentFilename: record.affectedDocumentFilename,
     affectedClaimId: record.finding.affectedClaimId,
     affectedClaimStatement: record.affectedClaimStatement,
+    ...(record.affectedSource ? { affectedSource: record.affectedSource } : {}),
     impactClassification: record.finding.impactClassification,
     impactCategory: record.finding.impactCategory,
     relationshipType: record.finding.relationshipType,
@@ -214,6 +219,8 @@ export function toChangeAnalysisDto(record: ChangeAnalysisDetailRecord): ChangeA
     newDocumentFilename: record.newDocumentFilename,
     previousVersionNumber: record.previousVersionNumber,
     newVersionNumber: record.newVersionNumber,
+    ...(record.previousSource ? { previousSource: record.previousSource } : {}),
+    ...(record.newSource ? { newSource: record.newSource } : {}),
     previousExtractionRunId: record.analysis.previousExtractionRunId,
     newExtractionRunId: record.analysis.newExtractionRunId,
     analysisGeneration: record.analysis.analysisGeneration,

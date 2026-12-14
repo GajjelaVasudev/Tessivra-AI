@@ -27,9 +27,22 @@ import {
   toEvidenceSnapshots,
 } from "./rule-signals.js";
 
+export interface DocumentSourceProvenance {
+  sourceKind: "upload" | "google_drive" | "github";
+  connectorType: string | null;
+  connectionName: string | null;
+  externalResourceId: string | null;
+  externalResourceType: string | null;
+  canonicalUri: string | null;
+  commitSha: string | null;
+  syncState: string | null;
+  statusClassification: string | null;
+}
+
 export interface CandidateDocumentClaims {
   document: DocumentRow;
   claims: ClaimDetailRecord[];
+  sourceProvenance?: DocumentSourceProvenance;
 }
 
 export interface ImpactKnowledgeGraphContext {
@@ -465,6 +478,13 @@ export function analyzeOrganizationalImpact(input: {
     }
 
     for (const candidateDoc of input.candidateDocuments) {
+      const candSyncState = candidateDoc.sourceProvenance?.syncState ?? null;
+      if (candSyncState === "deleted" || candSyncState === "access_lost") {
+        continue;
+      }
+      const candIsProposedPr =
+        candidateDoc.sourceProvenance?.statusClassification === "proposed_change";
+
       for (const claimRecord of candidateDoc.claims) {
         // Never mark a document affected without verified supporting evidence or from metadata/disclaimers
         if (claimRecord.evidence.length === 0 || isNonOperationalMetadataClaim(claimRecord)) {
@@ -623,6 +643,14 @@ export function analyzeOrganizationalImpact(input: {
           relationshipExplanation = `Related procedural/topic overlap across [${sharedCoreTopics.join(", ") || change.affectedConcept}] without referencing the superseded rule value or an explicit policy dependency.`;
           reason = `Document "${candidateDoc.document.filename}" shares general domain context (${sharedCoreTopics.join(", ") || "linked entities"}) with ${change.affectedConcept} without requiring an immediate rule change.`;
           recommendedAction = `No immediate rule change required; verify only if "${candidateDoc.document.filename}" workflow steps are affected.`;
+        }
+
+        if (candIsProposedPr && impactClassification === "confirmed_outdated") {
+          impactClassification = "potentially_affected";
+          relationshipType = "uncertain";
+          relationshipExplanation = `Unmerged pull request proposal: "${candidateDoc.document.filename}" cites "${change.previousValue ?? claimRecord.claim.objectValue}" but is an unmerged GitHub PR (${candidateDoc.sourceProvenance?.externalResourceId ?? "PR"}), not implemented organizational policy.`;
+          reason = `Unmerged PR "${candidateDoc.document.filename}" references superseded value "${change.previousValue ?? claimRecord.claim.objectValue}" for ${change.affectedConcept}; confirm before merging.`;
+          recommendedAction = `Update or close unmerged PR "${candidateDoc.document.filename}" before merging so it aligns with "${change.newValue ?? "updated rule"}".`;
         }
 
         // Gather teams & processes strictly from KB entity relationships and explicit claim text

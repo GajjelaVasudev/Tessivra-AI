@@ -6,6 +6,7 @@ import type { DetectedClaimChange } from "../impact/change-detector.js";
 import type {
   CandidateDocumentClaims,
   DetectedImpactFinding,
+  DocumentSourceProvenance,
   ImpactKnowledgeGraphContext,
 } from "../impact/impact-analyzer.js";
 import { AppError } from "../middleware/error-handler.js";
@@ -17,8 +18,10 @@ import {
   claimChanges,
   claims,
   documents,
+  externalResourceMappings,
   impactFindings,
   impactReviewDecisions,
+  integrationConnections,
   knowledgeEntities,
   knowledgeRelationships,
   type ChangeAnalysisRow,
@@ -54,6 +57,8 @@ export type ClaimAnalysisRunResult =
       analysis: ChangeAnalysisRow;
       previousDocument: DocumentRow;
       newDocument: DocumentRow;
+      previousSource?: DocumentSourceProvenance;
+      newSource?: DocumentSourceProvenance;
       previousClaims: ClaimDetailRecord[];
       newClaims: ClaimDetailRecord[];
       candidateDocuments: CandidateDocumentClaims[];
@@ -68,6 +73,7 @@ export interface ImpactFindingDetailRecord {
   finding: ImpactFindingRow;
   affectedDocumentFilename: string;
   affectedClaimStatement: string | null;
+  affectedSource?: DocumentSourceProvenance;
   decisions: ImpactReviewDecisionRow[];
 }
 
@@ -77,6 +83,8 @@ export interface ChangeAnalysisDetailRecord {
   newDocumentFilename: string;
   previousVersionNumber: number;
   newVersionNumber: number;
+  previousSource?: DocumentSourceProvenance;
+  newSource?: DocumentSourceProvenance;
   changes: ClaimChangeRow[];
   findings: ImpactFindingDetailRecord[];
 }
@@ -437,24 +445,44 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       (doc) => !doc.logicalDocumentId || !ignoredLogicalIds.has(doc.logicalDocumentId),
     );
 
+    const provenanceByDocId = await this.loadSourceProvenanceMap(
+      claimed.newDoc.organizationId,
+      [claimed.prevDoc, claimed.newDoc, ...activeOtherDocs].map((d) => ({
+        id: d.id,
+        logicalDocumentId: d.logicalDocumentId,
+      })),
+    );
+
+    const liveCandidateDocs = activeOtherDocs.filter((doc) => {
+      const prov = provenanceByDocId.get(doc.id);
+      return !prov || (prov.syncState !== "deleted" && prov.syncState !== "access_lost");
+    });
+
     const candidateDocuments: CandidateDocumentClaims[] = await Promise.all(
-      activeOtherDocs.map(async (doc) => {
+      liveCandidateDocs.map(async (doc) => {
         const claimsForDoc = await this.extractionRepo.listClaims({
           documentId: doc.id,
           includeHistorical: false,
         });
+        const sourceProvenance = provenanceByDocId.get(doc.id);
         return {
           document: doc,
           claims: claimsForDoc.filter((c) => c.claim.extractionRunId === doc.activeExtractionRunId),
+          ...(sourceProvenance ? { sourceProvenance } : {}),
         };
       }),
     );
+
+    const previousSource = provenanceByDocId.get(claimed.prevDoc.id);
+    const newSource = provenanceByDocId.get(claimed.newDoc.id);
 
     return {
       claimed: true,
       analysis: claimed.analysis,
       previousDocument: claimed.prevDoc,
       newDocument: claimed.newDoc,
+      ...(previousSource ? { previousSource } : {}),
+      ...(newSource ? { newSource } : {}),
       previousClaims: scopedPrevClaims,
       newClaims: scopedNewClaims,
       candidateDocuments,
@@ -985,6 +1013,8 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       this.db
         .select({
           id: documents.id,
+          organizationId: documents.organizationId,
+          logicalDocumentId: documents.logicalDocumentId,
           filename: documents.filename,
           versionNumber: documents.versionNumber,
         })
@@ -1001,6 +1031,14 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
         .where(inArray(impactFindings.analysisId, analysisIds))
         .orderBy(asc(impactFindings.createdAt)),
     ]);
+
+    const orgId = rows[0]?.organizationId ?? docRows[0]?.organizationId;
+    const provenanceByDocId = orgId
+      ? await this.loadSourceProvenanceMap(
+          orgId,
+          docRows.map((d) => ({ id: d.id, logicalDocumentId: d.logicalDocumentId })),
+        )
+      : new Map<string, DocumentSourceProvenance>();
 
     const docInfo = new Map(docRows.map((d) => [d.id, d]));
     const hydratedFindings = await this.hydrateFindings(findingRows);
@@ -1022,12 +1060,16 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
     return rows.map((analysis) => {
       const prevDoc = docInfo.get(analysis.previousDocumentId);
       const newDoc = docInfo.get(analysis.newDocumentId);
+      const previousSource = provenanceByDocId.get(analysis.previousDocumentId);
+      const newSource = provenanceByDocId.get(analysis.newDocumentId);
       return {
         analysis,
         previousDocumentFilename: prevDoc?.filename ?? "Previous Policy",
         newDocumentFilename: newDoc?.filename ?? "Updated Policy",
         previousVersionNumber: prevDoc?.versionNumber ?? 1,
         newVersionNumber: newDoc?.versionNumber ?? 2,
+        ...(previousSource ? { previousSource } : {}),
+        ...(newSource ? { newSource } : {}),
         changes: changesByAnalysis.get(analysis.id) ?? [],
         findings: findingsByAnalysis.get(analysis.id) ?? [],
       };
@@ -1044,7 +1086,12 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
 
     const [docRows, decisionRows] = await Promise.all([
       this.db
-        .select({ id: documents.id, filename: documents.filename })
+        .select({
+          id: documents.id,
+          organizationId: documents.organizationId,
+          logicalDocumentId: documents.logicalDocumentId,
+          filename: documents.filename,
+        })
         .from(documents)
         .where(inArray(documents.id, docIds)),
       this.db
@@ -1053,6 +1100,14 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
         .where(inArray(impactReviewDecisions.findingId, findingIds))
         .orderBy(desc(impactReviewDecisions.createdAt)),
     ]);
+
+    const orgId = findingRows[0]?.organizationId ?? docRows[0]?.organizationId;
+    const provenanceByDocId = orgId
+      ? await this.loadSourceProvenanceMap(
+          orgId,
+          docRows.map((d) => ({ id: d.id, logicalDocumentId: d.logicalDocumentId })),
+        )
+      : new Map<string, DocumentSourceProvenance>();
 
     const docNameMap = new Map(docRows.map((d) => [d.id, d.filename]));
     const decisionsByFinding = new Map<string, ImpactReviewDecisionRow[]>();
@@ -1072,11 +1127,128 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
         : [];
     const claimStatementById = new Map(claimRows.map((c) => [c.id, c.claimStatement]));
 
-    return findingRows.map((finding) => ({
-      finding,
-      affectedDocumentFilename: docNameMap.get(finding.affectedDocumentId) ?? "Unknown Document",
-      affectedClaimStatement: claimStatementById.get(finding.affectedClaimId) ?? null,
-      decisions: decisionsByFinding.get(finding.id) ?? [],
-    }));
+    return findingRows.map((finding) => {
+      const affectedSource = provenanceByDocId.get(finding.affectedDocumentId);
+      return {
+        finding,
+        affectedDocumentFilename: docNameMap.get(finding.affectedDocumentId) ?? "Unknown Document",
+        affectedClaimStatement: claimStatementById.get(finding.affectedClaimId) ?? null,
+        ...(affectedSource ? { affectedSource } : {}),
+        decisions: decisionsByFinding.get(finding.id) ?? [],
+      };
+    });
+  }
+
+  private async loadSourceProvenanceMap(
+    organizationId: string,
+    docs: Array<{ id: string; logicalDocumentId: string | null }>,
+  ): Promise<Map<string, DocumentSourceProvenance>> {
+    const out = new Map<string, DocumentSourceProvenance>();
+    if (docs.length === 0) return out;
+
+    const docIdSet = new Set(docs.map((d) => d.id));
+    const logicalIdList = [
+      ...new Set(docs.map((d) => d.logicalDocumentId).filter((id): id is string => Boolean(id))),
+    ];
+
+    const mappingRows = await this.db
+      .select({
+        mapping: externalResourceMappings,
+        connectorType: integrationConnections.connectorType,
+        connectionName: integrationConnections.connectionName,
+      })
+      .from(externalResourceMappings)
+      .innerJoin(
+        integrationConnections,
+        eq(externalResourceMappings.connectionId, integrationConnections.id),
+      )
+      .where(
+        and(
+          eq(externalResourceMappings.organizationId, organizationId),
+          logicalIdList.length > 0
+            ? inArray(externalResourceMappings.logicalDocumentId, logicalIdList)
+            : inArray(externalResourceMappings.documentId, [...docIdSet]),
+        ),
+      );
+
+    // Fallback query matching direct documentId links not carrying logicalDocumentId matches
+    const directRows =
+      logicalIdList.length > 0 && docIdSet.size > 0
+        ? await this.db
+            .select({
+              mapping: externalResourceMappings,
+              connectorType: integrationConnections.connectorType,
+              connectionName: integrationConnections.connectionName,
+            })
+            .from(externalResourceMappings)
+            .innerJoin(
+              integrationConnections,
+              eq(externalResourceMappings.connectionId, integrationConnections.id),
+            )
+            .where(
+              and(
+                eq(externalResourceMappings.organizationId, organizationId),
+                inArray(externalResourceMappings.documentId, [...docIdSet]),
+              ),
+            )
+        : [];
+
+    const byDocId = new Map<string, (typeof mappingRows)[number]>();
+    const byLogicalId = new Map<string, (typeof mappingRows)[number]>();
+    for (const row of [...mappingRows, ...directRows]) {
+      if (row.mapping.documentId) byDocId.set(row.mapping.documentId, row);
+      if (row.mapping.logicalDocumentId) byLogicalId.set(row.mapping.logicalDocumentId, row);
+    }
+
+    for (const doc of docs) {
+      const matched =
+        byDocId.get(doc.id) ??
+        (doc.logicalDocumentId ? byLogicalId.get(doc.logicalDocumentId) : undefined);
+      if (!matched) {
+        out.set(doc.id, {
+          sourceKind: "upload",
+          connectorType: null,
+          connectionName: null,
+          externalResourceId: null,
+          externalResourceType: null,
+          canonicalUri: null,
+          commitSha: null,
+          syncState: null,
+          statusClassification: null,
+        });
+        continue;
+      }
+
+      const meta = matched.mapping.metadataJson;
+      const sourceKind =
+        matched.connectorType === "github"
+          ? "github"
+          : matched.connectorType === "google_drive"
+            ? "google_drive"
+            : "upload";
+      const canonicalUri =
+        typeof meta.canonicalUri === "string"
+          ? meta.canonicalUri
+          : typeof meta.htmlUrl === "string"
+            ? meta.htmlUrl
+            : null;
+      const commitSha = typeof meta.commitSha === "string" ? meta.commitSha : null;
+      const statusClassification =
+        typeof meta.statusClassification === "string" ? meta.statusClassification : null;
+
+      out.set(doc.id, {
+        sourceKind,
+        connectorType: matched.connectorType,
+        connectionName: matched.connectionName,
+        externalResourceId: matched.mapping.externalResourceId,
+        externalResourceType: matched.mapping.externalResourceType,
+        canonicalUri,
+        commitSha,
+        syncState: matched.mapping.syncState,
+        statusClassification,
+      });
+    }
+
+    return out;
   }
 }
