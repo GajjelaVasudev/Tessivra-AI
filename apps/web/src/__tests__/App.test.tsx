@@ -1451,6 +1451,8 @@ describe("App navigation, health status, and documents page", () => {
       await screen.findByText(/Read-only view: organization owner or admin permissions/i),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Connect GitHub/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Verify and Connect/i })).toBeDisabled();
+    expect(screen.getByLabelText(/Link Existing GitHub Installation/i)).toBeDisabled();
   });
 
   it("opens Integrations on /integrations redirect, requires explicit link confirmation, and refreshes status", async () => {
@@ -1573,6 +1575,161 @@ describe("App navigation, health status, and documents page", () => {
     } finally {
       globalThis.fetch = baseFetch;
       window.history.replaceState({}, "", "/");
+    }
+  });
+
+  it("validates, verifies, links an existing GitHub installation manually, and surfaces errors", async () => {
+    let linked = false;
+    let linkCalls = 0;
+    let failNext = false;
+
+    mockBaseFetch([]);
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.endsWith("/api/integrations/github/status")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              configured: true,
+              webhookConfigured: true,
+              appSlug: "tessivra-ai",
+              callbackUrl: "http://localhost:4000/api/integrations/github/install/callback",
+              requiredPermissions: ["metadata:read", "contents:read"],
+              connections: linked
+                ? [
+                    {
+                      id: "conn-gh-193086640",
+                      organizationId: "org-test",
+                      connectionName: "GitHub (GajjelaVasudev)",
+                      installationId: "193086640",
+                      status: "active",
+                      config: {
+                        installationId: "193086640",
+                        selectedRepositories: [],
+                        sourceTypes: ["docs", "pull_requests", "issues"],
+                        docExtensions: [".md"],
+                        includePaths: [],
+                        excludePaths: [],
+                        historyWindowDays: 30,
+                        maxFileBytes: 1048576,
+                        maxCommitsPerRepo: 25,
+                      },
+                      lastSyncAt: null,
+                      lastSyncAttemptAt: null,
+                      lastErrorCode: null,
+                      lastErrorMessage: null,
+                      createdAt: new Date().toISOString(),
+                      updatedAt: new Date().toISOString(),
+                    },
+                  ]
+                : [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+
+      if (url.endsWith("/api/integrations/github/install/link") && init?.method === "POST") {
+        linkCalls += 1;
+        const parsed = JSON.parse(typeof init.body === "string" ? init.body : "{}") as {
+          installationId?: string;
+        };
+        if (failNext) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: {
+                  code: "GITHUB_INSTALLATION_ALREADY_BOUND",
+                  message:
+                    "This GitHub App installation is already connected to another organization.",
+                },
+              }),
+              { status: 409, headers: { "Content-Type": "application/json" } },
+            ),
+          );
+        }
+        linked = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              connection: {
+                id: "conn-gh-193086640",
+                organizationId: "org-test",
+                connectionName: "GitHub (GajjelaVasudev)",
+                installationId: parsed.installationId ?? "193086640",
+                status: "active",
+                config: {
+                  installationId: parsed.installationId ?? "193086640",
+                  selectedRepositories: [],
+                  sourceTypes: ["docs", "pull_requests", "issues"],
+                  docExtensions: [".md"],
+                  includePaths: [],
+                  excludePaths: [],
+                  historyWindowDays: 30,
+                  maxFileBytes: 1048576,
+                  maxCommitsPerRepo: 25,
+                },
+                lastSyncAt: null,
+                lastSyncAttemptAt: null,
+                lastErrorCode: null,
+                lastErrorMessage: null,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+
+      return baseFetch(input, init);
+    });
+
+    try {
+      render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: /Integrations/i }));
+
+      const input = await screen.findByLabelText(/Link Existing GitHub Installation/i);
+      expect(
+        await screen.findByText(/No GitHub App installations connected yet/i),
+      ).toBeInTheDocument();
+      // Must NOT auto-link on page load
+      expect(linkCalls).toBe(0);
+
+      // Client-side validation rejects non-numeric input without API call
+      fireEvent.change(input, { target: { value: "not-numeric" } });
+      fireEvent.click(screen.getByRole("button", { name: /Verify and Connect/i }));
+      expect(
+        await screen.findByText(/Enter a valid numeric GitHub App installation ID/i),
+      ).toBeInTheDocument();
+      expect(linkCalls).toBe(0);
+
+      // Backend error is surfaced cleanly without losing input
+      failNext = true;
+      fireEvent.change(input, { target: { value: "99999999" } });
+      fireEvent.click(screen.getByRole("button", { name: /Verify and Connect/i }));
+      expect(
+        await screen.findByText(/already connected to another organization/i),
+      ).toBeInTheDocument();
+      expect(linkCalls).toBe(1);
+
+      // Successful link clears input, displays success notice, and refreshes connection status
+      failNext = false;
+      fireEvent.change(input, { target: { value: "193086640" } });
+      fireEvent.click(screen.getByRole("button", { name: /Verify and Connect/i }));
+
+      expect(
+        await screen.findByText(/Linked GitHub App installation #193086640/i),
+      ).toBeInTheDocument();
+      expect(await screen.findByText("GitHub (GajjelaVasudev)")).toBeInTheDocument();
+      expect(screen.getAllByText(/installation #193086640/i)).toHaveLength(2);
+      expect(input).toHaveValue("");
+      expect(linkCalls).toBe(2);
+    } finally {
+      globalThis.fetch = baseFetch;
     }
   });
 });

@@ -101,6 +101,7 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
   const [pendingInstallationId, setPendingInstallationId] = useState<string | null>(
     initialCallback.pendingInstallationId,
   );
+  const [manualInstallationId, setManualInstallationId] = useState("");
   const [linking, setLinking] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -169,16 +170,30 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
     window.history.replaceState({}, document.title, nextUrl);
   }, [initialCallback.hasCallbackParams]);
 
-  const handleConfirmPendingLink = async () => {
-    if (!pendingInstallationId || linking) return;
+  const executeInstallationLink = async (
+    rawInstallationId: string,
+    options?: { clearPending?: boolean; clearManual?: boolean },
+  ) => {
+    if (linking) return;
+    const trimmed = rawInstallationId.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setError("Enter a valid numeric GitHub App installation ID.");
+      return;
+    }
+
     setLinking(true);
     setError(null);
     setNotice(null);
     try {
-      const { connection } = await linkGitHubInstallation(pendingInstallationId);
-      setPendingInstallationId(null);
+      const { connection } = await linkGitHubInstallation(trimmed);
+      if (options?.clearPending) {
+        setPendingInstallationId(null);
+      }
+      if (options?.clearManual) {
+        setManualInstallationId("");
+      }
       setNotice(
-        `Linked GitHub App installation #${connection.installationId ?? pendingInstallationId} (${connection.connectionName}). Select repositories to begin syncing.`,
+        `Linked GitHub App installation #${connection.installationId ?? trimmed} (${connection.connectionName}). Select repositories to begin syncing.`,
       );
       await loadStatus(undefined, true);
     } catch (err: unknown) {
@@ -190,6 +205,15 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
     } finally {
       setLinking(false);
     }
+  };
+
+  const handleConfirmPendingLink = async () => {
+    if (!pendingInstallationId) return;
+    await executeInstallationLink(pendingInstallationId, { clearPending: true });
+  };
+
+  const handleManualLink = async () => {
+    await executeInstallationLink(manualInstallationId, { clearManual: true });
   };
 
   const handleConnect = async () => {
@@ -408,6 +432,50 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
 
         {status && status.connections.length === 0 && status.configured && (
           <p className="text-muted-foreground">No GitHub App installations connected yet.</p>
+        )}
+
+        {status && (
+          <form
+            className="space-y-2 rounded-md border border-border bg-muted/10 p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleManualLink();
+            }}
+          >
+            <div>
+              <label
+                htmlFor="github-manual-installation-id"
+                className="font-medium text-foreground"
+              >
+                Link Existing GitHub Installation
+              </label>
+              <p className="text-muted-foreground">
+                Already installed the GitHub App on GitHub? Enter its numeric installation ID to
+                verify via the GitHub App API and connect it to this organization.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id="github-manual-installation-id"
+                type="text"
+                inputMode="numeric"
+                placeholder="GitHub installation ID (numeric)"
+                value={manualInstallationId}
+                onChange={(e) => {
+                  setManualInstallationId(e.target.value);
+                }}
+                disabled={!canManage || !status.configured || linking}
+                className="w-64 rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              <Button
+                type="submit"
+                variant="outline"
+                disabled={!canManage || !status.configured || linking || loading}
+              >
+                {linking ? "Verifying..." : "Verify and Connect"}
+              </Button>
+            </div>
+          </form>
         )}
 
         {status?.connections.map((conn) => (
