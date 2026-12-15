@@ -484,6 +484,8 @@ export function analyzeOrganizationalImpact(input: {
       }
       const candIsProposedPr =
         candidateDoc.sourceProvenance?.statusClassification === "proposed_change";
+      const candIsReportedIssue =
+        candidateDoc.sourceProvenance?.statusClassification === "reported_requirement";
 
       for (const claimRecord of candidateDoc.claims) {
         // Never mark a document affected without verified supporting evidence or from metadata/disclaimers
@@ -651,6 +653,12 @@ export function analyzeOrganizationalImpact(input: {
           relationshipExplanation = `Unmerged pull request proposal: "${candidateDoc.document.filename}" cites "${change.previousValue ?? claimRecord.claim.objectValue}" but is an unmerged GitHub PR (${candidateDoc.sourceProvenance?.externalResourceId ?? "PR"}), not implemented organizational policy.`;
           reason = `Unmerged PR "${candidateDoc.document.filename}" references superseded value "${change.previousValue ?? claimRecord.claim.objectValue}" for ${change.affectedConcept}; confirm before merging.`;
           recommendedAction = `Update or close unmerged PR "${candidateDoc.document.filename}" before merging so it aligns with "${change.newValue ?? "updated rule"}".`;
+        } else if (candIsReportedIssue && impactClassification === "confirmed_outdated") {
+          impactClassification = "potentially_affected";
+          relationshipType = "uncertain";
+          relationshipExplanation = `Reported GitHub issue: "${candidateDoc.document.filename}" cites "${change.previousValue ?? claimRecord.claim.objectValue}" but is a reported issue (${candidateDoc.sourceProvenance?.externalResourceId ?? "Issue"}), not implemented organizational policy.`;
+          reason = `GitHub issue "${candidateDoc.document.filename}" references superseded value "${change.previousValue ?? claimRecord.claim.objectValue}" for ${change.affectedConcept}; review during issue triage.`;
+          recommendedAction = `Triage or update GitHub issue "${candidateDoc.document.filename}" against "${change.newValue ?? "updated rule"}".`;
         }
 
         // Gather teams & processes strictly from KB entity relationships and explicit claim text

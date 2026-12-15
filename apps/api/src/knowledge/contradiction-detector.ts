@@ -256,7 +256,7 @@ export function detectActiveContradictions(input: {
   const supersededIds = input.supersededClaimIds ?? new Set<string>();
 
   // Only compare grounded, non-rejected, non-superseded, implemented active claims (exclude
-  // unmerged GitHub PR proposals and deleted/access-lost external resources)
+  // unmerged GitHub PR proposals, reported GitHub issues, and deleted/access-lost external resources)
   const candidates = input.claims.filter(
     (c) =>
       c.evidence.length > 0 &&
@@ -265,6 +265,7 @@ export function detectActiveContradictions(input: {
       c.claim.temporalStatus !== "superseded" &&
       c.claim.temporalStatus !== "historical" &&
       c.sourceClassification !== "proposed_change" &&
+      c.sourceClassification !== "reported_requirement" &&
       c.sourceSyncState !== "deleted" &&
       c.sourceSyncState !== "access_lost" &&
       !supersededIds.has(c.claim.id),

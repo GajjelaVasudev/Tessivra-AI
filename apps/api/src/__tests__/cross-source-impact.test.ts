@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { ClaimDetailRecord } from "../db/extraction-repository.js";
-import type { DocumentRow } from "../db/schema.js";
+import type { ClaimCategory, DocumentRow } from "../db/schema.js";
 import { PolicyChangeDetector } from "../impact/change-detector.js";
 import { analyzeOrganizationalImpact } from "../impact/impact-analyzer.js";
 import { detectActiveContradictions } from "../knowledge/contradiction-detector.js";
@@ -37,6 +37,11 @@ function makeClaim(input: {
   statement: string;
   quote: string;
   objectValue: string;
+  category?: ClaimCategory;
+  subject?: string;
+  predicate?: string;
+  deadlineOrDuration?: string | null;
+  conditions?: string[];
 }): ClaimDetailRecord {
   const claimId = crypto.randomUUID();
   const sectionId = crypto.randomUUID();
@@ -49,15 +54,16 @@ function makeClaim(input: {
       documentId: input.docId,
       parseAttemptId: crypto.randomUUID(),
       extractionRunId: crypto.randomUUID(),
-      category: "deadline",
+      category: input.category ?? "deadline",
       claimStatement: input.statement,
-      subject: "Customers",
-      predicate: "may request refund within",
+      subject: input.subject ?? "Customers",
+      predicate: input.predicate ?? "may request refund within",
       objectValue: input.objectValue,
-      conditions: [],
+      conditions: input.conditions ?? [],
       applicabilityScope: null,
       effectiveDate: null,
-      deadlineOrDuration: input.objectValue,
+      deadlineOrDuration:
+        input.deadlineOrDuration !== undefined ? input.deadlineOrDuration : input.objectValue,
       sourceSection: input.heading,
       sourcePage: 1,
       amendmentDetails: null,
@@ -326,5 +332,340 @@ describe("Cross-Source Change Intelligence (GitHub <-> Google Drive)", () => {
     });
     expect(contradictions).toHaveLength(1);
     expect(contradictions[0]?.targetClaimId === draftPrClaim.claim.id).toBe(false);
+  });
+
+  it("evaluates GitHub docs/commits/merged-PRs alongside the full Drive Refund Policy/SOP/FAQ dataset without false positives on unrelated procedural claims", async () => {
+    const detector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxOutputTokens: 1024,
+    });
+
+    const ghPolicyV1Id = crypto.randomUUID();
+    const ghPolicyV2Id = crypto.randomUUID();
+    const driveSopId = crypto.randomUUID();
+    const driveFaqId = crypto.randomUUID();
+    const ghMergedPrId = crypto.randomUUID();
+    const ghCommitId = crypto.randomUUID();
+    const ghUnrelatedDocId = crypto.randomUUID();
+
+    const prevClaims = [
+      makeClaim({
+        docId: ghPolicyV1Id,
+        filename: "Tessivra-AI-docs-refund-policy.md",
+        heading: "Customer Refund Policy (POL-REF-001)",
+        statement: "Customers may request a refund within 7 calendar days of purchase.",
+        quote: "Customers may request a refund within 7 calendar days of purchase.",
+        objectValue: "7 calendar days",
+      }),
+    ];
+    const newClaims = [
+      makeClaim({
+        docId: ghPolicyV2Id,
+        filename: "Tessivra-AI-docs-refund-policy.md",
+        heading: "Customer Refund Policy (POL-REF-001)",
+        statement: "Customers may request a refund within 14 calendar days of purchase.",
+        quote: "Customers may request a refund within 14 calendar days of purchase.",
+        objectValue: "14 calendar days",
+      }),
+    ];
+
+    const detected = await detector.detectChanges({ previousClaims: prevClaims, newClaims });
+    expect(detected.changes).toHaveLength(1);
+
+    const sopStaleRule = makeClaim({
+      docId: driveSopId,
+      filename: "Support SOP.docx",
+      heading: "Eligibility Verification",
+      category: "procedure",
+      subject: "Support agents",
+      predicate: "check whether purchase falls within",
+      statement:
+        "Use the purchase date to determine whether the request was submitted within 7 calendar days of purchase.",
+      quote:
+        "Use the purchase date to determine whether the request was submitted within 7 calendar days of purchase.",
+      objectValue: "7 calendar days of purchase",
+    });
+    const sopPolicyDep = makeClaim({
+      docId: driveSopId,
+      filename: "Support SOP.docx",
+      heading: "Policy Sync",
+      category: "requirement",
+      subject: "This procedure",
+      predicate: "must be reviewed when",
+      statement: "This procedure must be reviewed if Customer Refund Policy (POL-REF-001) changes.",
+      quote: "This procedure must be reviewed if Customer Refund Policy (POL-REF-001) changes.",
+      objectValue: "Customer Refund Policy (POL-REF-001) changes",
+      deadlineOrDuration: null,
+    });
+    const sopIdentityCheck = makeClaim({
+      docId: driveSopId,
+      filename: "Support SOP.docx",
+      heading: "Intake Verification",
+      category: "procedure",
+      subject: "Support agents",
+      predicate: "confirm identity and record case details",
+      statement:
+        "Support agents must confirm the customer's identity and collect the order reference and purchase date when recording the request.",
+      quote:
+        "Support agents must confirm the customer's identity and collect the order reference and purchase date when recording the request.",
+      objectValue: "customer identity and order reference",
+      deadlineOrDuration: null,
+    });
+
+    const faqStaleRule = makeClaim({
+      docId: driveFaqId,
+      filename: "Refund FAQ.docx",
+      heading: "Refund Window",
+      statement: "Customers may request a refund within 7 calendar days of their purchase date.",
+      quote: "Customers may request a refund within 7 calendar days of their purchase date.",
+      objectValue: "7 calendar days of purchase date",
+    });
+    const faqExceptionRule = makeClaim({
+      docId: driveFaqId,
+      filename: "Refund FAQ.docx",
+      heading: "Exceptions",
+      category: "condition_exception",
+      subject: "Customers outside the refund window",
+      predicate: "require approval for refund exceptions",
+      statement:
+        "Customers outside the refund window may still contact Support, but any exception requires review and approval from a Customer Operations manager.",
+      quote:
+        "Customers outside the refund window may still contact Support, but any exception requires review and approval from a Customer Operations manager.",
+      objectValue: "Customer Operations manager approval",
+      deadlineOrDuration: null,
+      conditions: ["outside the refund window"],
+    });
+
+    const mergedPrRule = makeClaim({
+      docId: ghMergedPrId,
+      filename: "Tessivra-AI-pr-12-refund-sync.md",
+      heading: "PR #12",
+      statement: "Merged runbook enforces a 7 calendar days refund window check in checkout.",
+      quote: "Merged runbook enforces a 7 calendar days refund window check in checkout.",
+      objectValue: "7 calendar days",
+    });
+    const commitNote = makeClaim({
+      docId: ghCommitId,
+      filename: "Tessivra-AI-commit-abc1234-refund-logging.md",
+      heading: "Commit abc1234",
+      category: "procedure",
+      subject: "Audit logs",
+      predicate: "record refund case outcome",
+      statement: "Refund audit logger records every processed refund outcome.",
+      quote: "Refund audit logger records every processed refund outcome.",
+      objectValue: "processed refund outcome",
+      deadlineOrDuration: null,
+    });
+    const unrelatedDocClaim = makeClaim({
+      docId: ghUnrelatedDocId,
+      filename: "Tessivra-AI-docs-architecture-database-design.md",
+      heading: "PostgreSQL Single Source of Truth",
+      category: "requirement",
+      subject: "Backend services",
+      predicate: "store operational state in",
+      statement: "PostgreSQL is the single source of truth for all relational records.",
+      quote: "PostgreSQL is the single source of truth for all relational records.",
+      objectValue: "PostgreSQL",
+      deadlineOrDuration: null,
+    });
+
+    const findings = analyzeOrganizationalImpact({
+      changes: detected.changes,
+      candidateDocuments: [
+        {
+          document: makeDoc(driveSopId, "Support SOP.docx"),
+          claims: [sopStaleRule, sopPolicyDep, sopIdentityCheck],
+          sourceProvenance: {
+            sourceKind: "google_drive",
+            connectorType: "google_drive",
+            connectionName: "Corporate Policy Drive",
+            externalResourceId: "gdrive-sop-1",
+            externalResourceType: "docx",
+            canonicalUri: "https://docs.google.com/document/d/gdrive-sop-1",
+            commitSha: null,
+            syncState: "active",
+            statusClassification: null,
+          },
+        },
+        {
+          document: makeDoc(driveFaqId, "Refund FAQ.docx"),
+          claims: [faqStaleRule, faqExceptionRule],
+          sourceProvenance: {
+            sourceKind: "google_drive",
+            connectorType: "google_drive",
+            connectionName: "Corporate Policy Drive",
+            externalResourceId: "gdrive-faq-1",
+            externalResourceType: "docx",
+            canonicalUri: "https://docs.google.com/document/d/gdrive-faq-1",
+            commitSha: null,
+            syncState: "active",
+            statusClassification: null,
+          },
+        },
+        {
+          document: makeDoc(ghMergedPrId, "Tessivra-AI-pr-12-refund-sync.md"),
+          claims: [mergedPrRule],
+          sourceProvenance: {
+            sourceKind: "github",
+            connectorType: "github",
+            connectionName: "GitHub (GajjelaVasudev)",
+            externalResourceId: "github://GajjelaVasudev/Tessivra-AI/pull/12",
+            externalResourceType: "pull_request",
+            canonicalUri: "https://github.com/GajjelaVasudev/Tessivra-AI/pull/12",
+            commitSha: "merge12sha",
+            syncState: "active",
+            statusClassification: "merged_change",
+          },
+        },
+        {
+          document: makeDoc(ghCommitId, "Tessivra-AI-commit-abc1234-refund-logging.md"),
+          claims: [commitNote],
+          sourceProvenance: {
+            sourceKind: "github",
+            connectorType: "github",
+            connectionName: "GitHub (GajjelaVasudev)",
+            externalResourceId: "github://GajjelaVasudev/Tessivra-AI/commit/abc1234",
+            externalResourceType: "commit",
+            canonicalUri: "https://github.com/GajjelaVasudev/Tessivra-AI/commit/abc1234",
+            commitSha: "abc1234",
+            syncState: "active",
+            statusClassification: "committed_change",
+          },
+        },
+        {
+          document: makeDoc(ghUnrelatedDocId, "Tessivra-AI-docs-architecture-database-design.md"),
+          claims: [unrelatedDocClaim],
+          sourceProvenance: {
+            sourceKind: "github",
+            connectorType: "github",
+            connectionName: "GitHub (GajjelaVasudev)",
+            externalResourceId:
+              "github://GajjelaVasudev/Tessivra-AI/docs/architecture/database-design.md",
+            externalResourceType: "repository_doc",
+            canonicalUri:
+              "https://github.com/GajjelaVasudev/Tessivra-AI/blob/main/docs/architecture/database-design.md",
+            commitSha: "sha-db",
+            syncState: "active",
+            statusClassification: "implemented_source",
+          },
+        },
+      ],
+      previousClaims: prevClaims,
+      newClaims,
+    });
+
+    const sopStaleFinding = findings.find((f) => f.affectedClaimId === sopStaleRule.claim.id);
+    expect(sopStaleFinding?.impactClassification).toBe("confirmed_outdated");
+
+    const faqStaleFinding = findings.find((f) => f.affectedClaimId === faqStaleRule.claim.id);
+    expect(faqStaleFinding?.impactClassification).toBe("confirmed_outdated");
+
+    const sopDepFinding = findings.find((f) => f.affectedClaimId === sopPolicyDep.claim.id);
+    expect(sopDepFinding?.impactClassification).toBe("potentially_affected");
+
+    // Merged GitHub PR referencing 7 calendar days is treated as implemented source (confirmed_outdated)
+    const mergedPrFinding = findings.find((f) => f.affectedClaimId === mergedPrRule.claim.id);
+    expect(mergedPrFinding?.impactClassification).toBe("confirmed_outdated");
+
+    // Generic Drive verification and GitHub commit logging are NOT marked confirmed_outdated
+    const sopIdentityFinding = findings.find(
+      (f) => f.affectedClaimId === sopIdentityCheck.claim.id,
+    );
+    if (sopIdentityFinding) {
+      expect(sopIdentityFinding.impactClassification).toBe("related_unaffected");
+    }
+    const commitFinding = findings.find((f) => f.affectedClaimId === commitNote.claim.id);
+    if (commitFinding) {
+      expect(commitFinding.impactClassification).not.toBe("confirmed_outdated");
+    }
+
+    // Unrelated GitHub architecture doc produces no impact finding
+    expect(findings.find((f) => f.affectedDocumentId === ghUnrelatedDocId)).toBeUndefined();
+  });
+
+  it("prevents reported GitHub issues (reported_requirement) from triggering confirmed_outdated or active contradictions", async () => {
+    const detector = new PolicyChangeDetector({
+      mode: "mock",
+      apiKey: "",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxOutputTokens: 1024,
+    });
+
+    const drivePrevId = crypto.randomUUID();
+    const driveNewId = crypto.randomUUID();
+    const ghIssueId = crypto.randomUUID();
+
+    const prevClaims = [
+      makeClaim({
+        docId: drivePrevId,
+        filename: "Refund Policy.docx",
+        heading: "Refund Window",
+        statement: "Customers may request a refund within 7 calendar days of purchase.",
+        quote: "Customers may request a refund within 7 calendar days of purchase.",
+        objectValue: "7 calendar days",
+      }),
+    ];
+    const newClaims = [
+      makeClaim({
+        docId: driveNewId,
+        filename: "Refund Policy.docx",
+        heading: "Refund Window",
+        statement: "Customers may request a refund within 14 calendar days of purchase.",
+        quote: "Customers may request a refund within 14 calendar days of purchase.",
+        objectValue: "14 calendar days",
+      }),
+    ];
+
+    const detected = await detector.detectChanges({ previousClaims: prevClaims, newClaims });
+    const issueClaim = makeClaim({
+      docId: ghIssueId,
+      filename: "Tessivra-AI-issue-9-refund-bug.md",
+      heading: "Issue #9",
+      statement: "Customers report refund request failed within 7 calendar days of purchase.",
+      quote: "Customers report refund request failed within 7 calendar days of purchase.",
+      objectValue: "7 calendar days",
+    });
+
+    const findings = analyzeOrganizationalImpact({
+      changes: detected.changes,
+      candidateDocuments: [
+        {
+          document: makeDoc(ghIssueId, "Tessivra-AI-issue-9-refund-bug.md"),
+          claims: [issueClaim],
+          sourceProvenance: {
+            sourceKind: "github",
+            connectorType: "github",
+            connectionName: "GitHub (GajjelaVasudev)",
+            externalResourceId: "github://GajjelaVasudev/Tessivra-AI/issues/9",
+            externalResourceType: "issue",
+            canonicalUri: "https://github.com/GajjelaVasudev/Tessivra-AI/issues/9",
+            commitSha: null,
+            syncState: "active",
+            statusClassification: "reported_requirement",
+          },
+        },
+      ],
+      previousClaims: prevClaims,
+      newClaims,
+    });
+
+    const issueFinding = findings.find((f) => f.affectedDocumentId === ghIssueId);
+    expect(issueFinding?.impactClassification).toBe("potentially_affected");
+    expect(issueFinding?.relationshipType).toBe("uncertain");
+    expect(issueFinding?.reason).toMatch(/GitHub issue/i);
+
+    const newClaim0 = newClaims[0];
+    if (!newClaim0) throw new Error("Expected newClaim0");
+    const contradictions = detectActiveContradictions({
+      claims: [
+        { ...newClaim0, documentVersionNumber: 2, sourceClassification: "implemented_source" },
+        { ...issueClaim, documentVersionNumber: 1, sourceClassification: "reported_requirement" },
+      ],
+    });
+    expect(contradictions).toHaveLength(0);
   });
 });
