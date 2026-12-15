@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { z } from "zod";
 import {
   GitHubConfigSchema,
@@ -54,14 +55,33 @@ export const GitHubCursorSchema = z.object({
 
 export type GitHubCursorState = z.infer<typeof GitHubCursorSchema>;
 
-function safeFilenameForResource(prefix: string, name: string): string {
-  const cleaned = name
+export function normalizeGitHubResourceFilename(prefix: string, name: string): string {
+  const cleanPrefix = prefix
+    .replace(/\.{2,}/g, "-")
     .replace(/[^a-zA-Z0-9._-]+/g, "-")
     .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 120);
-  const base = `${prefix}-${cleaned || "item"}`;
-  return base.endsWith(".md") ? base : `${base}.md`;
+    .replace(/^[-.]+|[-.]+$/g, "")
+    .slice(0, 80);
+  const stem = name.replace(/\.md$/i, "");
+  const cleanStem = stem
+    .replace(/\.{2,}/g, "-")
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "");
+  const hashSuffix = crypto
+    .createHash("sha256")
+    .update(`${prefix}\0${name}`)
+    .digest("hex")
+    .slice(0, 8);
+  const truncatedStem = cleanStem.slice(0, 120).replace(/^[-.]+|[-.]+$/g, "");
+  const basePrefix = cleanPrefix || "github";
+  const baseStem = truncatedStem || "item";
+  const needsDisambiguation =
+    cleanStem !== stem || cleanStem.length > 120 || `${basePrefix}-${baseStem}.md`.length > 255;
+  const candidateBase = needsDisambiguation
+    ? `${basePrefix}-${baseStem}-${hashSuffix}`
+    : `${basePrefix}-${baseStem}`;
+  return `${candidateBase.slice(0, 251)}.md`;
 }
 
 function formatDocResource(input: {
@@ -91,7 +111,7 @@ function formatDocResource(input: {
   return {
     externalResourceId: `github://${input.repo.fullName}/${input.filePath}`,
     externalResourceType: "repository_doc",
-    title: safeFilenameForResource(input.repo.name, input.filePath),
+    title: normalizeGitHubResourceFilename(input.repo.name, input.filePath),
     canonicalUri: input.htmlUrl,
     mimeType: "text/markdown",
     externalRevision: input.sha,
@@ -156,7 +176,7 @@ function formatPullRequestResource(input: {
   return {
     externalResourceId: `github://${input.repo.fullName}/pull/${String(input.pr.number)}`,
     externalResourceType: "pull_request",
-    title: safeFilenameForResource(
+    title: normalizeGitHubResourceFilename(
       `${input.repo.name}-pr-${String(input.pr.number)}`,
       input.pr.title,
     ),
@@ -212,7 +232,7 @@ function formatIssueResource(input: {
   return {
     externalResourceId: `github://${input.repo.fullName}/issues/${String(input.issue.number)}`,
     externalResourceType: "issue",
-    title: safeFilenameForResource(
+    title: normalizeGitHubResourceFilename(
       `${input.repo.name}-issue-${String(input.issue.number)}`,
       input.issue.title,
     ),
@@ -268,7 +288,7 @@ function formatCommitResource(input: {
   return {
     externalResourceId: `github://${input.repo.fullName}/commit/${input.commit.sha}`,
     externalResourceType: "commit",
-    title: safeFilenameForResource(`${input.repo.name}-commit-${shortSha}`, firstLine),
+    title: normalizeGitHubResourceFilename(`${input.repo.name}-commit-${shortSha}`, firstLine),
     canonicalUri: input.commit.htmlUrl,
     mimeType: "text/markdown",
     externalRevision: input.commit.sha,
@@ -660,12 +680,19 @@ export class GitHubConnector
               latestCommitSha = commit.sha;
             }
             itemsSeen += 1;
-            const resource = formatCommitResource({ repo, commit });
-            const result = ctx.onResource
-              ? await ctx.onResource(resource)
-              : { skippedUnchanged: false };
-            if (result.skippedUnchanged) itemsSkipped += 1;
-            else itemsIngested += 1;
+            try {
+              const resource = formatCommitResource({ repo, commit });
+              const result = ctx.onResource
+                ? await ctx.onResource(resource)
+                : { skippedUnchanged: false };
+              if (result.skippedUnchanged) itemsSkipped += 1;
+              else itemsIngested += 1;
+            } catch (err: unknown) {
+              itemsFailed += 1;
+              warnings.push(
+                `Failed commit ${repo.fullName}@${commit.sha.slice(0, 7)}: ${err instanceof Error ? err.message : "unknown"}`,
+              );
+            }
           }
           if (resp.commits[0]) {
             latestCommitSha = resp.commits[0].sha;
