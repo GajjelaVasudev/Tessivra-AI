@@ -47,7 +47,8 @@ Do **not** grant write permissions for Contents, Pull requests, Issues, Workflow
 |---|---|---|
 | `GITHUB_APP_ID` | Yes (live) | Numeric GitHub App ID |
 | `GITHUB_APP_SLUG` | Yes (live) | App URL slug used for `/apps/<slug>/installations/new` |
-| `GITHUB_APP_PRIVATE_KEY` | Yes (live) | RSA PEM private key (`\n` escapes supported) |
+| `GITHUB_APP_PRIVATE_KEY_PATH` | Recommended (live) | Absolute path to the downloaded RSA `.pem` file stored **outside** the repository (mutually exclusive with `GITHUB_APP_PRIVATE_KEY`) |
+| `GITHUB_APP_PRIVATE_KEY` | Alternative (live) | Inline RSA PEM private key string (`\n` escapes supported; mutually exclusive with `GITHUB_APP_PRIVATE_KEY_PATH`) |
 | `GITHUB_WEBHOOK_SECRET` | Yes (live) | Secret for `X-Hub-Signature-256` HMAC verification |
 | `GITHUB_APP_CALLBACK_URL` | No | Defaults to `http://localhost:4000/api/integrations/github/install/callback` |
 | `GITHUB_STATE_SECRET` | No | >=32-char HMAC secret for install callback state (falls back to derived key in dev) |
@@ -98,11 +99,16 @@ Every ingested item preserves its canonical GitHub `html_url`, commit SHA, branc
    ```env
    GITHUB_APP_ID=123456
    GITHUB_APP_SLUG=tessivra-local-dev
-   GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
+   # Recommended: absolute path to external .pem file outside the repository
+   GITHUB_APP_PRIVATE_KEY_PATH=/path/outside/repo/tessivra-local-dev.private-key.pem
+   # Alternative (inline PEM; do not set both variables)
+   # GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
    GITHUB_WEBHOOK_SECRET="<32+ char webhook secret>"
    GITHUB_APP_CALLBACK_URL=http://localhost:4000/api/integrations/github/install/callback
    GITHUB_STATE_SECRET="<32+ char state signing secret>"
    ```
+
+   On Linux/macOS, restrict key file permissions with `chmod 600 <path-to-pem>`. On Windows, keep the `.pem` file in a user-private directory outside the repository (e.g. `%USERPROFILE%\.tessivra\`). Never copy the `.pem` file into the repository or commit it.
 
 3. **Start services:**
    ```bash

@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { parseEnv } from "../config/env.js";
 import {
   GitHubAppAuthService,
   verifyGitHubWebhookSignature,
@@ -734,5 +738,143 @@ describe("GitHub Connector — Sync, Provenance, Webhooks & Retries", () => {
         connectionId: "conn-gh-ops",
       }),
     );
+  });
+});
+
+describe("GitHub App Private Key Environment Loading", () => {
+  const baseEnv = {
+    DATABASE_URL: "postgresql://tessivra:pass@localhost:5433/tessivra",
+    GITHUB_APP_ID: "123456",
+    GITHUB_APP_SLUG: "tessivra-test-app",
+  };
+
+  function withTempDir(fn: (dir: string) => void): void {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tessivra-gh-key-test-"));
+    try {
+      fn(dir);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("loads a valid RSA PEM private key from an external GITHUB_APP_PRIVATE_KEY_PATH", () => {
+    withTempDir((dir) => {
+      const keyPath = path.join(dir, "github-app.pem");
+      fs.writeFileSync(keyPath, TEST_PRIVATE_KEY, { encoding: "utf8", mode: 0o600 });
+
+      const env = parseEnv({
+        ...baseEnv,
+        GITHUB_APP_PRIVATE_KEY_PATH: keyPath,
+      });
+
+      expect(env.GITHUB_APP_PRIVATE_KEY).toBe(TEST_PRIVATE_KEY.trim());
+      expect(env.GITHUB_APP_PRIVATE_KEY_PATH).toBe(keyPath);
+
+      const auth = makeAuthService({ privateKeyPem: env.GITHUB_APP_PRIVATE_KEY });
+      expect(auth.createAppJwt().split(".")).toHaveLength(3);
+    });
+  });
+
+  it("preserves backward compatibility with inline GITHUB_APP_PRIVATE_KEY using escaped newlines", () => {
+    const escapedInline = TEST_PRIVATE_KEY.replace(/\n/g, "\\n");
+    const env = parseEnv({
+      ...baseEnv,
+      GITHUB_APP_PRIVATE_KEY: escapedInline,
+    });
+
+    expect(env.GITHUB_APP_PRIVATE_KEY).toBe(TEST_PRIVATE_KEY.trim());
+    expect(env.GITHUB_APP_PRIVATE_KEY_PATH).toBe("");
+  });
+
+  it("allows GitHub App config to remain unset", () => {
+    const env = parseEnv({
+      DATABASE_URL: baseEnv.DATABASE_URL,
+    });
+    expect(env.GITHUB_APP_PRIVATE_KEY).toBe("");
+    expect(env.GITHUB_APP_PRIVATE_KEY_PATH).toBe("");
+  });
+
+  it("rejects ambiguous config when both GITHUB_APP_PRIVATE_KEY and GITHUB_APP_PRIVATE_KEY_PATH are set", () => {
+    withTempDir((dir) => {
+      const keyPath = path.join(dir, "github-app.pem");
+      fs.writeFileSync(keyPath, TEST_PRIVATE_KEY, "utf8");
+
+      expect(() =>
+        parseEnv({
+          ...baseEnv,
+          GITHUB_APP_PRIVATE_KEY: TEST_PRIVATE_KEY,
+          GITHUB_APP_PRIVATE_KEY_PATH: keyPath,
+        }),
+      ).toThrow(/not both/i);
+    });
+  });
+
+  it("rejects relative paths, paths inside the repository, missing files, and directories", () => {
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        GITHUB_APP_PRIVATE_KEY_PATH: "./relative/app.pem",
+      }),
+    ).toThrow(/absolute path/i);
+
+    const insideRepoPath = path.resolve(import.meta.dirname, "../../../../fake-key.pem");
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        GITHUB_APP_PRIVATE_KEY_PATH: insideRepoPath,
+      }),
+    ).toThrow(/outside the repository/i);
+
+    withTempDir((dir) => {
+      const missingPath = path.join(dir, "does-not-exist.pem");
+      expect(() =>
+        parseEnv({
+          ...baseEnv,
+          GITHUB_APP_PRIVATE_KEY_PATH: missingPath,
+        }),
+      ).toThrow(/ENOENT/);
+
+      expect(() =>
+        parseEnv({
+          ...baseEnv,
+          GITHUB_APP_PRIVATE_KEY_PATH: dir,
+        }),
+      ).toThrow(/regular file/i);
+    });
+  });
+
+  it("rejects invalid PEM content without leaking file contents and rejects non-RSA keys", () => {
+    const secretSentinel = "SUPER_SECRET_INVALID_KEY_CONTENT_DO_NOT_LEAK";
+    withTempDir((dir) => {
+      const badPemPath = path.join(dir, "bad.pem");
+      fs.writeFileSync(badPemPath, secretSentinel, "utf8");
+
+      let caughtMessage = "";
+      try {
+        parseEnv({
+          ...baseEnv,
+          GITHUB_APP_PRIVATE_KEY_PATH: badPemPath,
+        });
+      } catch (err: unknown) {
+        caughtMessage = err instanceof Error ? err.message : String(err);
+      }
+      expect(caughtMessage).toMatch(/valid PEM private key/i);
+      expect(caughtMessage).not.toContain(secretSentinel);
+
+      const { privateKey: ecKey } = crypto.generateKeyPairSync("ec", {
+        namedCurve: "prime256v1",
+        publicKeyEncoding: { type: "spki", format: "pem" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      });
+      const ecPath = path.join(dir, "ec.pem");
+      fs.writeFileSync(ecPath, ecKey, "utf8");
+
+      expect(() =>
+        parseEnv({
+          ...baseEnv,
+          GITHUB_APP_PRIVATE_KEY_PATH: ecPath,
+        }),
+      ).toThrow(/RSA private key/i);
+    });
   });
 });
