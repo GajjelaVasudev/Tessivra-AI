@@ -37,9 +37,15 @@ Create a **GitHub App** with **read-only repository permissions only**:
 Do **not** grant write permissions for Contents, Pull requests, Issues, Workflows, or Administration.
 
 ### URLs
-- **Callback URL (Setup URL):** `https://<api-host>/api/integrations/github/install/callback` (local default: `http://localhost:4000/api/integrations/github/install/callback`)
+- **Setup URL (post-installation redirect):** `https://<api-host>/api/integrations/github/install/callback` (local default: `http://localhost:4000/api/integrations/github/install/callback`)
+  - Receives `?installation_id=<id>&setup_action=<action>` and optionally `&state=<signed_state>`.
+  - **Distinct from OAuth Callback URL:** GitHub's **Callback URL** (under *Identifying and authorizing users*) is for OAuth user authorization (`?code=...&state=...`). Do **not** point GitHub's OAuth Callback URL at the Setup URL route.
 - **Webhook URL:** `https://<api-host>/api/integrations/github/webhook`
 - **Webhook Events:** `installation`, `installation_repositories`, `push`, `pull_request`, `issues`, `issue_comment`
+
+### Supported Installation Paths
+1. **Signed-state installation (recommended):** Started from Tessivra's **Connect GitHub** button (`POST /api/integrations/github/install/start`). Redirects to `https://github.com/apps/<slug>/installations/new?state=<signed_state>`. When GitHub returns `installation_id` + valid HMAC-signed `state` (10-minute TTL), the backend verifies the installation via the GitHub App API, verifies `app_id`, enforces cross-tenant conflict checks, persists `integration_connections`, and redirects to `/integrations?github=connected&connectionId=<id>`.
+2. **Direct GitHub installation (authenticated manual linking):** When an installation is completed directly on GitHub (or before the Setup URL was configured), GitHub redirects to the Setup URL **without** `state`. Tessivra never binds an unsigned `installation_id` automatically. Instead, the callback redirects to `/integrations?github=pending_link&installation_id=<id>`, where an authenticated organization owner/admin must explicitly confirm linking (`POST /api/integrations/github/install/link`). The backend derives `organizationId` exclusively from the server session, verifies the installation and `app_id` through the GitHub App API, checks `resolveInstallationOwner` for cross-tenant conflicts, and persists idempotently inside the organization-scoped RLS transaction.
 
 ## 4. Environment Variables
 
@@ -73,7 +79,7 @@ Every ingested item preserves its canonical GitHub `html_url`, commit SHA, branc
 - **Installation CSRF protection:** Signed HMAC state token bound to `{ organizationId, userId, nonce, exp }` (10-minute TTL).
 - **Repository authorization:** Only repositories explicitly selected by an org admin (and verified against the installation's actual GitHub permissions) are ingested.
 - **Revocation & deletion:** `installation` `deleted`/`suspend` events immediately stop sync and preserve historical knowledge.
-- **Known MVP limitation:** Access control is currently **organization-scoped** (admin-selected repositories). Per-user GitHub identity/team ACL parity is deferred to a later milestone. GitHub Discussions are also deferred.
+- **Known MVP limitation:** Access control is currently **organization-scoped** (admin-selected repositories). Per-user GitHub identity/team ACL parity is deferred to a later milestone. GitHub Discussions are also deferred. Additionally, the authenticated manual link flow (`POST /api/integrations/github/install/link`) verifies that the installation exists and belongs to the configured GitHub App (`app_id`), but does **not** prove which GitHub user account performed the installation. Full multi-tenant proof of GitHub account ownership would require GitHub OAuth user authorization.
 - **Pending live prerequisite:** Live end-to-end installation testing requires registering a real GitHub App and configuring `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET`.
 
 ## 7. Local Development Configuration
@@ -81,7 +87,8 @@ Every ingested item preserves its canonical GitHub `html_url`, commit SHA, branc
 1. **Create a GitHub App** in your GitHub Organization or Personal Developer Settings (`Settings -> Developer settings -> GitHub Apps -> New GitHub App`):
    - **GitHub App name:** e.g. `Tessivra Local Dev`
    - **Homepage URL:** `http://localhost:5173`
-   - **Callback URL (Setup URL):** `http://localhost:4000/api/integrations/github/install/callback`
+   - **Setup URL (post-installation):** `http://localhost:4000/api/integrations/github/install/callback`
+   - **Callback URL (OAuth user authorization):** Leave unconfigured for the M1 App-only installation flow (do **not** reuse the Setup URL route for OAuth `?code=` redirects).
    - **Redirect on update:** Checked (recommended so `setup_action=update` returns cleanly)
    - **Webhook Active:** Checked
    - **Webhook URL:** HTTPS tunnel forwarding to `http://localhost:4000/api/integrations/github/webhook` (e.g. `https://<your-tunnel>.trycloudflare.com/api/integrations/github/webhook` or `ngrok`)

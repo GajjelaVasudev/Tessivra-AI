@@ -338,14 +338,74 @@ export class GitHubIntegrationService {
     if (!/^\d+$/.test(input.installationId)) {
       throw new AppError(400, "GITHUB_INVALID_INSTALLATION_ID", "Invalid GitHub installation ID.");
     }
-    const statePayload = this.auth.verifySignedInstallState(input.state);
+    let statePayload: ReturnType<GitHubAppAuthService["verifySignedInstallState"]>;
+    try {
+      statePayload = this.auth.verifySignedInstallState(input.state);
+    } catch (err: unknown) {
+      if (err instanceof GitHubApiError) {
+        throw new AppError(err.status, err.code, err.message);
+      }
+      throw err;
+    }
+    return this.upsertVerifiedInstallationConnection({
+      organizationId: statePayload.organizationId,
+      userId: statePayload.userId,
+      installationId: input.installationId,
+      ...(input.runInOrgScope ? { runInOrgScope: input.runInOrgScope } : {}),
+    });
+  }
+
+  /**
+   * Links an existing GitHub App installation to the currently authenticated organization.
+   * Requires caller to enforce authentication and org-admin RBAC; organizationId and userId
+   * must come strictly from the verified server session.
+   */
+  public async linkInstallation(input: {
+    organizationId: string;
+    userId: string;
+    installationId: string;
+    runInOrgScope?: <T>(orgId: string, fn: () => Promise<T>) => Promise<T>;
+  }): Promise<GitHubConnectionDto> {
+    if (!this.auth.isConfigured()) {
+      throw new AppError(
+        503,
+        "GITHUB_NOT_CONFIGURED",
+        "GitHub App environment credentials are not configured on this server.",
+      );
+    }
+    if (!/^\d+$/.test(input.installationId)) {
+      throw new AppError(400, "GITHUB_INVALID_INSTALLATION_ID", "Invalid GitHub installation ID.");
+    }
+    return this.upsertVerifiedInstallationConnection(input);
+  }
+
+  private async upsertVerifiedInstallationConnection(input: {
+    organizationId: string;
+    userId: string;
+    installationId: string;
+    runInOrgScope?: <T>(orgId: string, fn: () => Promise<T>) => Promise<T>;
+  }): Promise<GitHubConnectionDto> {
     const installation = await this.client.getInstallation(input.installationId);
+
+    // Ensure the installation belongs to this configured GitHub App when app_id is returned
+    const configuredAppId = this.auth.getAppId();
+    if (
+      installation.appId !== undefined &&
+      configuredAppId.length > 0 &&
+      String(installation.appId) !== configuredAppId
+    ) {
+      throw new AppError(
+        403,
+        "GITHUB_INSTALLATION_APP_MISMATCH",
+        "This GitHub installation does not belong to the configured GitHub App.",
+      );
+    }
 
     // Prevent cross-tenant hijacking if another organization already owns this active installation
     const existingOwner = this.resolveInstallationOwner
       ? await this.resolveInstallationOwner(String(installation.id))
       : await this.lookupInstallationOwnerDefault(String(installation.id));
-    if (existingOwner && existingOwner.organizationId !== statePayload.organizationId) {
+    if (existingOwner && existingOwner.organizationId !== input.organizationId) {
       throw new AppError(
         409,
         "GITHUB_INSTALLATION_ALREADY_BOUND",
@@ -354,7 +414,7 @@ export class GitHubIntegrationService {
     }
 
     const exec = async (): Promise<GitHubConnectionDto> => {
-      const existing = (await this.repository.listConnections(statePayload.organizationId)).find(
+      const existing = (await this.repository.listConnections(input.organizationId)).find(
         (c) =>
           c.connectorType === "github" &&
           c.externalAccountId === String(installation.id) &&
@@ -372,12 +432,12 @@ export class GitHubIntegrationService {
       if (existing) {
         const updated = await this.repository.updateConnectionConfig({
           id: existing.id,
-          organizationId: statePayload.organizationId,
+          organizationId: input.organizationId,
           configJson: initialConfig,
         });
         await this.repository.updateConnectionHealth({
           id: existing.id,
-          organizationId: statePayload.organizationId,
+          organizationId: input.organizationId,
           status,
           errorCode: installation.suspendedAt ? "GITHUB_SUSPENDED" : null,
           errorMessage: installation.suspendedAt ? "Installation is suspended on GitHub." : null,
@@ -386,21 +446,21 @@ export class GitHubIntegrationService {
       }
 
       const created = await this.repository.createConnection({
-        organizationId: statePayload.organizationId,
+        organizationId: input.organizationId,
         connectorType: "github",
         connectionName: `GitHub (${installation.accountLogin})`.slice(0, 120),
         externalAccountId: String(installation.id),
         status,
         grantedScopes,
         configJson: initialConfig,
-        createdByUserId: statePayload.userId,
+        createdByUserId: input.userId,
       });
 
       return toGitHubConnectionDto(created);
     };
 
     if (input.runInOrgScope) {
-      return input.runInOrgScope(statePayload.organizationId, exec);
+      return input.runInOrgScope(input.organizationId, exec);
     }
     return exec();
   }

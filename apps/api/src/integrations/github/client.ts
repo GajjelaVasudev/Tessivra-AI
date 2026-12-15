@@ -2,6 +2,7 @@ import { GitHubApiError, type GitHubAppAuthService } from "./app-auth.js";
 
 export interface GitHubInstallationSummary {
   id: number;
+  appId?: number;
   accountLogin: string;
   accountType: string;
   repositorySelection: "all" | "selected";
@@ -330,6 +331,7 @@ export class HttpGitHubApiClient implements GitHubApiClient {
     });
     const data = raw.data as {
       id: number;
+      app_id?: number;
       account?: { login?: string; type?: string };
       repository_selection?: "all" | "selected";
       suspended_at?: string | null;
@@ -338,6 +340,7 @@ export class HttpGitHubApiClient implements GitHubApiClient {
 
     return {
       id: data.id,
+      ...(typeof data.app_id === "number" ? { appId: data.app_id } : {}),
       accountLogin: data.account?.login ?? "unknown",
       accountType: data.account?.type ?? "Organization",
       repositorySelection: data.repository_selection ?? "selected",

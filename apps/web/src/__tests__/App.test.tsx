@@ -1452,4 +1452,127 @@ describe("App navigation, health status, and documents page", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Connect GitHub/i })).toBeDisabled();
   });
+
+  it("opens Integrations on /integrations redirect, requires explicit link confirmation, and refreshes status", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/integrations?github=pending_link&installation_id=777&setup_action=install",
+    );
+    let linked = false;
+    let linkCalls = 0;
+
+    mockBaseFetch([]);
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.endsWith("/api/integrations/github/status")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              configured: true,
+              webhookConfigured: true,
+              appSlug: "tessivra-ai",
+              callbackUrl: "http://localhost:4000/api/integrations/github/install/callback",
+              requiredPermissions: ["metadata:read", "contents:read"],
+              connections: linked
+                ? [
+                    {
+                      id: "conn-gh-777",
+                      organizationId: "org-test",
+                      connectionName: "GitHub (acme-org)",
+                      installationId: "777",
+                      status: "active",
+                      config: {
+                        installationId: "777",
+                        selectedRepositories: [],
+                        sourceTypes: ["docs", "pull_requests", "issues"],
+                        docExtensions: [".md"],
+                        includePaths: [],
+                        excludePaths: [],
+                        historyWindowDays: 30,
+                        maxFileBytes: 1048576,
+                        maxCommitsPerRepo: 25,
+                      },
+                      lastSyncAt: null,
+                      lastSyncAttemptAt: null,
+                      lastErrorCode: null,
+                      lastErrorMessage: null,
+                      createdAt: new Date().toISOString(),
+                      updatedAt: new Date().toISOString(),
+                    },
+                  ]
+                : [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+
+      if (url.endsWith("/api/integrations/github/install/link") && init?.method === "POST") {
+        linkCalls += 1;
+        linked = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              connection: {
+                id: "conn-gh-777",
+                organizationId: "org-test",
+                connectionName: "GitHub (acme-org)",
+                installationId: "777",
+                status: "active",
+                config: {
+                  installationId: "777",
+                  selectedRepositories: [],
+                  sourceTypes: ["docs", "pull_requests", "issues"],
+                  docExtensions: [".md"],
+                  includePaths: [],
+                  excludePaths: [],
+                  historyWindowDays: 30,
+                  maxFileBytes: 1048576,
+                  maxCommitsPerRepo: 25,
+                },
+                lastSyncAt: null,
+                lastSyncAttemptAt: null,
+                lastErrorCode: null,
+                lastErrorMessage: null,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+
+      return baseFetch(input, init);
+    });
+
+    try {
+      render(<App />);
+
+      // Redirected directly to Integrations tab without clicking navigation
+      expect(await screen.findByText(/Confirm GitHub App installation link/i)).toBeInTheDocument();
+      // Temporary query params cleaned from URL
+      expect(window.location.search).toBe("");
+      // Must NOT auto-link on mount
+      expect(linkCalls).toBe(0);
+
+      // Wait for status to load so the button is enabled
+      expect(
+        await screen.findByText(/No GitHub App installations connected yet/i),
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Confirm & link installation/i }));
+
+      expect(await screen.findByText(/Linked GitHub App installation #777/i)).toBeInTheDocument();
+      expect(await screen.findByText("GitHub (acme-org)")).toBeInTheDocument();
+      expect(linkCalls).toBe(1);
+    } finally {
+      globalThis.fetch = baseFetch;
+      window.history.replaceState({}, "", "/");
+    }
+  });
 });

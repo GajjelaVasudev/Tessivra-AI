@@ -20,6 +20,10 @@ const SyncBodySchema = z.object({
   mode: z.enum(["initial", "incremental", "validation"]).default("initial"),
 });
 
+const LinkInstallationBodySchema = z.object({
+  installationId: z.string().trim().regex(/^\d+$/),
+});
+
 /**
  * Public HMAC-SHA256 verified GitHub App webhook receiver.
  * Must be mounted BEFORE `express.json()` so `req.body` is the exact raw Buffer.
@@ -76,12 +80,33 @@ export function createGitHubInstallCallbackRouter(deps: {
         typeof req.query.setup_action === "string" ? req.query.setup_action : undefined;
       const state = typeof req.query.state === "string" ? req.query.state : "";
 
-      if (!installationId || !state) {
+      if (!installationId) {
         throw new AppError(
           400,
           "GITHUB_CALLBACK_MISSING_PARAMS",
-          "Missing installation_id or state in GitHub callback.",
+          "Missing installation_id in GitHub callback.",
         );
+      }
+      if (!/^\d+$/.test(installationId)) {
+        throw new AppError(
+          400,
+          "GITHUB_INVALID_INSTALLATION_ID",
+          "Invalid GitHub installation ID.",
+        );
+      }
+
+      // Installations completed directly on GitHub omit HMAC-signed state.
+      // Never auto-bind an unsigned installation ID; redirect to an explicit
+      // authenticated confirmation step on the Integrations page.
+      if (!state) {
+        const pendingUrl = new URL("/integrations", deps.frontendBaseUrl);
+        pendingUrl.searchParams.set("github", "pending_link");
+        pendingUrl.searchParams.set("installation_id", installationId);
+        if (setupAction) {
+          pendingUrl.searchParams.set("setup_action", setupAction);
+        }
+        res.redirect(302, pendingUrl.toString());
+        return;
       }
 
       const tenantRunner = deps.tenantRunner;
@@ -136,6 +161,25 @@ export function createGitHubIntegrationsRouter(deps: {
     } catch (err) {
       next(err);
     }
+  });
+
+  router.post("/install/link", requirePermission("integration", "manage"), (req, res, next) => {
+    void runAuthenticatedRoute(req, deps.tenantRunner, async (auth) => {
+      const body = LinkInstallationBodySchema.safeParse(req.body);
+      if (!body.success) {
+        throw new AppError(
+          400,
+          "GITHUB_INVALID_INSTALLATION_ID",
+          "A numeric installationId is required.",
+        );
+      }
+      const connection = await deps.githubService.linkInstallation({
+        organizationId: auth.organizationId,
+        userId: auth.userId,
+        installationId: body.data.installationId,
+      });
+      res.json({ connection });
+    }).catch(next);
   });
 
   router.get(

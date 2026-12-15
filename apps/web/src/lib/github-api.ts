@@ -140,6 +140,18 @@ export function startGitHubInstallation(): Promise<{ installUrl: string }> {
   });
 }
 
+export function linkGitHubInstallation(
+  installationId: string,
+): Promise<{ connection: GitHubConnectionItem }> {
+  return githubFetch<{ connection: GitHubConnectionItem }>(
+    "/api/integrations/github/install/link",
+    {
+      method: "POST",
+      body: JSON.stringify({ installationId }),
+    },
+  );
+}
+
 export function listGitHubRepositories(
   connectionId: string,
 ): Promise<{ repositories: GitHubRepositorySummary[] }> {

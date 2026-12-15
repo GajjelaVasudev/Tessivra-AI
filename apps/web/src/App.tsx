@@ -36,6 +36,10 @@ type LoadState<T> =
 
 function getInitialTab(): ActiveTab {
   if (typeof window === "undefined") return "documents";
+  const pathname = window.location.pathname;
+  if (pathname === "/integrations" || pathname.startsWith("/integrations/")) {
+    return "integrations";
+  }
   const tab = new URLSearchParams(window.location.search).get("tab");
   if (
     tab === "documents" ||

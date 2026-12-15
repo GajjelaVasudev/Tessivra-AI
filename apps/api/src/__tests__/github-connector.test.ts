@@ -1,9 +1,18 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import express from "express";
 import { describe, expect, it, vi } from "vitest";
 import { parseEnv } from "../config/env.js";
+import type { RequestWithAuth } from "../middleware/auth.js";
+import { errorHandler } from "../middleware/error-handler.js";
+import {
+  createGitHubInstallCallbackRouter,
+  createGitHubIntegrationsRouter,
+} from "../routes/github-integrations.js";
 import {
   GitHubAppAuthService,
   verifyGitHubWebhookSignature,
@@ -876,5 +885,377 @@ describe("GitHub App Private Key Environment Loading", () => {
         }),
       ).toThrow(/RSA private key/i);
     });
+  });
+});
+
+async function withTestServer(
+  app: express.Express,
+  fn: (baseUrl: string) => Promise<void>,
+): Promise<void> {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve();
+    });
+  });
+  const addr = server.address() as AddressInfo;
+  try {
+    await fn(`http://127.0.0.1:${String(addr.port)}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+  }
+}
+
+describe("GitHub App callback and secure installation linking", () => {
+  function makeInMemoryRepo() {
+    const connections: Array<{
+      id: string;
+      organizationId: string;
+      connectorType: string;
+      connectionName: string;
+      externalAccountId: string | null;
+      status: string;
+      grantedScopes: string[];
+      configJson: Record<string, unknown>;
+      createdByUserId: string;
+      lastSyncAt: Date | null;
+      lastSyncAttemptAt: Date | null;
+      lastErrorCode: string | null;
+      lastErrorMessage: string | null;
+      createdAt: Date;
+      updatedAt: Date;
+    }> = [];
+
+    return {
+      connections,
+      listConnections: vi
+        .fn()
+        .mockImplementation((orgId: string) =>
+          Promise.resolve(connections.filter((c) => c.organizationId === orgId)),
+        ),
+      createConnection: vi
+        .fn()
+        .mockImplementation(
+          (input: {
+            organizationId: string;
+            connectorType: string;
+            connectionName: string;
+            externalAccountId: string;
+            status: string;
+            grantedScopes: string[];
+            configJson: Record<string, unknown>;
+            createdByUserId: string;
+          }) => {
+            const now = new Date();
+            const row = {
+              id: crypto.randomUUID(),
+              ...input,
+              lastSyncAt: null,
+              lastSyncAttemptAt: null,
+              lastErrorCode: null,
+              lastErrorMessage: null,
+              createdAt: now,
+              updatedAt: now,
+            };
+            connections.push(row);
+            return Promise.resolve(row);
+          },
+        ),
+      updateConnectionConfig: vi
+        .fn()
+        .mockImplementation(
+          (input: { id: string; organizationId: string; configJson: Record<string, unknown> }) => {
+            const row = connections.find(
+              (c) => c.id === input.id && c.organizationId === input.organizationId,
+            );
+            if (row) {
+              row.configJson = input.configJson;
+              row.updatedAt = new Date();
+            }
+            return Promise.resolve(row ?? null);
+          },
+        ),
+      updateConnectionHealth: vi
+        .fn()
+        .mockImplementation(
+          (input: {
+            id: string;
+            organizationId: string;
+            status: string;
+            errorCode: string | null;
+            errorMessage: string | null;
+          }) => {
+            const row = connections.find(
+              (c) => c.id === input.id && c.organizationId === input.organizationId,
+            );
+            if (row) {
+              row.status = input.status;
+              row.lastErrorCode = input.errorCode;
+              row.lastErrorMessage = input.errorMessage;
+              row.updatedAt = new Date();
+            }
+            return Promise.resolve(row ?? null);
+          },
+        ),
+      listSyncRuns: vi.fn().mockResolvedValue([]),
+      listEvents: vi.fn().mockResolvedValue([]),
+      listResourceMappings: vi.fn().mockResolvedValue([]),
+      getCheckpoint: vi.fn().mockResolvedValue(null),
+    };
+  }
+
+  function makeTestHarness(opts?: {
+    appId?: string;
+    clientOverrides?: Partial<GitHubApiClient>;
+    resolveInstallationOwner?: (
+      installationId: string,
+    ) => Promise<{ organizationId: string; connectionId: string } | null>;
+  }) {
+    const auth = makeAuthService({ appId: opts?.appId ?? "123456" });
+    const repo = makeInMemoryRepo();
+    const client = makeMockClient({
+      getInstallation: vi.fn().mockResolvedValue({
+        id: 777,
+        appId: 123456,
+        accountLogin: "acme-org",
+        accountType: "Organization",
+        repositorySelection: "selected",
+        suspendedAt: null,
+        permissions: { metadata: "read", contents: "read", pull_requests: "read", issues: "read" },
+      }),
+      ...opts?.clientOverrides,
+    });
+    const connector = new GitHubConnector({ auth, client });
+    const service = new GitHubIntegrationService({
+      db: {} as never,
+      repository: repo as never,
+      inboxService: { receiveNormalizedEvent: vi.fn() } as unknown as NormalizedEventInboxService,
+      queue: { enqueue: vi.fn() },
+      auth,
+      client,
+      connector,
+      webhookSecret: TEST_WEBHOOK_SECRET,
+      resolveInstallationOwner:
+        opts?.resolveInstallationOwner ??
+        ((installationId: string) => {
+          const hit = repo.connections.find(
+            (c) =>
+              c.connectorType === "github" &&
+              c.externalAccountId === installationId &&
+              c.status !== "disconnected",
+          );
+          return Promise.resolve(
+            hit ? { organizationId: hit.organizationId, connectionId: hit.id } : null,
+          );
+        }),
+    });
+    return { auth, repo, client, service };
+  }
+
+  it("handles valid signed-state callback by persisting and redirecting to /integrations", async () => {
+    const { auth, repo, service } = makeTestHarness();
+    const app = express();
+    app.use(
+      "/api/integrations/github/install/callback",
+      createGitHubInstallCallbackRouter({
+        githubService: service,
+        frontendBaseUrl: "http://localhost:5173",
+      }),
+    );
+    app.use(errorHandler);
+
+    const state = auth.createSignedInstallState({
+      organizationId: "org-alpha",
+      userId: "user-admin",
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(
+        `${baseUrl}/api/integrations/github/install/callback?installation_id=777&setup_action=install&state=${encodeURIComponent(state)}`,
+        { redirect: "manual" },
+      );
+      expect(res.status).toBe(302);
+      const location = new URL(res.headers.get("location") ?? "");
+      expect(location.pathname).toBe("/integrations");
+      expect(location.searchParams.get("github")).toBe("connected");
+      expect(location.searchParams.get("connectionId")).toBeTruthy();
+      expect(repo.connections).toHaveLength(1);
+      expect(repo.connections[0]?.organizationId).toBe("org-alpha");
+      expect(repo.connections[0]?.externalAccountId).toBe("777");
+    });
+  });
+
+  it("redirects missing-state callback to pending_link without persisting anything", async () => {
+    const { repo, service } = makeTestHarness();
+    const app = express();
+    app.use(
+      "/api/integrations/github/install/callback",
+      createGitHubInstallCallbackRouter({
+        githubService: service,
+        frontendBaseUrl: "http://localhost:5173",
+      }),
+    );
+    app.use(errorHandler);
+
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(
+        `${baseUrl}/api/integrations/github/install/callback?installation_id=777&setup_action=install`,
+        { redirect: "manual" },
+      );
+      expect(res.status).toBe(302);
+      const location = new URL(res.headers.get("location") ?? "");
+      expect(location.pathname).toBe("/integrations");
+      expect(location.searchParams.get("github")).toBe("pending_link");
+      expect(location.searchParams.get("installation_id")).toBe("777");
+      expect(location.searchParams.get("setup_action")).toBe("install");
+      expect(repo.connections).toHaveLength(0);
+    });
+  });
+
+  it("rejects invalid signed state and never persists", async () => {
+    const { repo, service } = makeTestHarness();
+    const app = express();
+    app.use(
+      "/api/integrations/github/install/callback",
+      createGitHubInstallCallbackRouter({
+        githubService: service,
+        frontendBaseUrl: "http://localhost:5173",
+      }),
+    );
+    app.use(errorHandler);
+
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(
+        `${baseUrl}/api/integrations/github/install/callback?installation_id=777&state=invalid.token`,
+        { redirect: "manual" },
+      );
+      expect(res.status).toBe(403);
+      expect(repo.connections).toHaveLength(0);
+    });
+  });
+
+  it("enforces admin RBAC, ignores client organizationId, and links idempotently", async () => {
+    const { repo, service } = makeTestHarness();
+
+    function buildApp(role: "owner" | "reviewer") {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        (req as RequestWithAuth).authContext = {
+          userId: role === "owner" ? "user-owner" : "user-reviewer",
+          userEmail: "test@tessivra.local",
+          userName: "Test User",
+          organizationId: "org-session",
+          organizationName: "Session Org",
+          organizationSlug: "session-org",
+          role,
+          reviewerIdentity: "Test User <test@tessivra.local>",
+        };
+        next();
+      });
+      app.use(
+        "/api/integrations/github",
+        createGitHubIntegrationsRouter({
+          githubService: service,
+        }),
+      );
+      app.use(errorHandler);
+      return app;
+    }
+
+    // Non-admin rejected
+    await withTestServer(buildApp("reviewer"), async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/integrations/github/install/link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ installationId: "777" }),
+      });
+      expect(res.status).toBe(403);
+      expect(repo.connections).toHaveLength(0);
+    });
+
+    // Admin links successfully, cross-tenant organizationId override is rejected, second call is idempotent
+    await withTestServer(buildApp("owner"), async (baseUrl) => {
+      const badRes = await fetch(`${baseUrl}/api/integrations/github/install/link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ installationId: "not-a-number" }),
+      });
+      expect(badRes.status).toBe(400);
+
+      const spoofRes = await fetch(`${baseUrl}/api/integrations/github/install/link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ installationId: "777", organizationId: "org-spoofed" }),
+      });
+      expect(spoofRes.status).toBe(403);
+      expect(repo.connections).toHaveLength(0);
+
+      const firstRes = await fetch(`${baseUrl}/api/integrations/github/install/link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ installationId: "777" }),
+      });
+      expect(firstRes.status).toBe(200);
+      const firstBody = (await firstRes.json()) as {
+        connection: { id: string; organizationId: string };
+      };
+      expect(firstBody.connection.organizationId).toBe("org-session");
+      expect(repo.connections).toHaveLength(1);
+
+      const secondRes = await fetch(`${baseUrl}/api/integrations/github/install/link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ installationId: "777" }),
+      });
+      expect(secondRes.status).toBe(200);
+      const secondBody = (await secondRes.json()) as { connection: { id: string } };
+      expect(secondBody.connection.id).toBe(firstBody.connection.id);
+      expect(repo.connections).toHaveLength(1);
+    });
+  });
+
+  it("rejects wrong App installations and cross-tenant conflicts during linking", async () => {
+    const wrongApp = makeTestHarness({
+      appId: "123456",
+      clientOverrides: {
+        getInstallation: vi.fn().mockResolvedValue({
+          id: 777,
+          appId: 999999,
+          accountLogin: "other-org",
+          accountType: "Organization",
+          repositorySelection: "selected",
+          suspendedAt: null,
+          permissions: {},
+        }),
+      },
+    });
+    await expect(
+      wrongApp.service.linkInstallation({
+        organizationId: "org-alpha",
+        userId: "user-admin",
+        installationId: "777",
+      }),
+    ).rejects.toThrow(/does not belong to the configured GitHub App/i);
+
+    const crossTenant = makeTestHarness({
+      resolveInstallationOwner: vi.fn().mockResolvedValue({
+        organizationId: "org-victim",
+        connectionId: "conn-victim",
+      }),
+    });
+    await expect(
+      crossTenant.service.linkInstallation({
+        organizationId: "org-attacker",
+        userId: "user-attacker",
+        installationId: "777",
+      }),
+    ).rejects.toThrow(/already connected to another organization/i);
+    expect(crossTenant.repo.connections).toHaveLength(0);
   });
 });

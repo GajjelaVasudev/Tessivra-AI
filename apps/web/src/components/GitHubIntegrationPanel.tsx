@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import {
   disconnectGitHubConnection,
   getGitHubStatus,
+  linkGitHubInstallation,
   listGitHubRepositories,
   recoverGitHubConnection,
   startGitHubInstallation,
@@ -33,16 +34,74 @@ const ALL_SOURCE_TYPES: Array<{ id: GitHubSourceType; label: string }> = [
   { id: "commits", label: "Recent Commits" },
 ];
 
+function readCallbackState(): {
+  notice: string | null;
+  error: string | null;
+  pendingInstallationId: string | null;
+  hasCallbackParams: boolean;
+} {
+  if (typeof window === "undefined") {
+    return { notice: null, error: null, pendingInstallationId: null, hasCallbackParams: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const githubParam = params.get("github");
+  const installationIdParam = params.get("installation_id");
+  const hasCallbackParams =
+    githubParam !== null ||
+    installationIdParam !== null ||
+    params.has("connectionId") ||
+    params.has("setup_action") ||
+    params.has("reason");
+
+  if (githubParam === "connected") {
+    return {
+      notice: "GitHub App installation connected. Select repositories to begin syncing.",
+      error: null,
+      pendingInstallationId: null,
+      hasCallbackParams,
+    };
+  }
+  if (githubParam === "pending_link" && installationIdParam && /^\d+$/.test(installationIdParam)) {
+    return {
+      notice: null,
+      error: null,
+      pendingInstallationId: installationIdParam,
+      hasCallbackParams,
+    };
+  }
+  if (githubParam === "pending_link") {
+    return {
+      notice: null,
+      error:
+        "GitHub redirected with an invalid or missing installation ID. Re-initiate installation from Tessivra.",
+      pendingInstallationId: null,
+      hasCallbackParams,
+    };
+  }
+  if (githubParam === "error") {
+    const reason = params.get("reason");
+    return {
+      notice: null,
+      error: reason
+        ? `GitHub installation callback failed (${reason}). Please retry from Tessivra.`
+        : "GitHub installation callback failed. Please retry from Tessivra.",
+      pendingInstallationId: null,
+      hasCallbackParams,
+    };
+  }
+  return { notice: null, error: null, pendingInstallationId: null, hasCallbackParams };
+}
+
 export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
+  const [initialCallback] = useState(readCallbackState);
   const [status, setStatus] = useState<GitHubIntegrationStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get("github") === "connected"
-      ? "GitHub App installation connected. Select repositories to begin syncing."
-      : null;
-  });
+  const [error, setError] = useState<string | null>(initialCallback.error);
+  const [notice, setNotice] = useState<string | null>(initialCallback.notice);
+  const [pendingInstallationId, setPendingInstallationId] = useState<string | null>(
+    initialCallback.pendingInstallationId,
+  );
+  const [linking, setLinking] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [editingConnId, setEditingConnId] = useState<string | null>(null);
@@ -96,6 +155,42 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
       controller.abort();
     };
   }, [hasActiveRun, loadStatus]);
+
+  useEffect(() => {
+    if (!initialCallback.hasCallbackParams || typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("github");
+    url.searchParams.delete("connectionId");
+    url.searchParams.delete("installation_id");
+    url.searchParams.delete("setup_action");
+    url.searchParams.delete("reason");
+    const nextSearch = url.searchParams.toString();
+    const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ""}${url.hash}`;
+    window.history.replaceState({}, document.title, nextUrl);
+  }, [initialCallback.hasCallbackParams]);
+
+  const handleConfirmPendingLink = async () => {
+    if (!pendingInstallationId || linking) return;
+    setLinking(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const { connection } = await linkGitHubInstallation(pendingInstallationId);
+      setPendingInstallationId(null);
+      setNotice(
+        `Linked GitHub App installation #${connection.installationId ?? pendingInstallationId} (${connection.connectionName}). Select repositories to begin syncing.`,
+      );
+      await loadStatus(undefined, true);
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to link GitHub App installation to this organization.",
+      );
+    } finally {
+      setLinking(false);
+    }
+  };
 
   const handleConnect = async () => {
     setError(null);
@@ -250,6 +345,43 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
         {notice && (
           <div className="rounded border border-border bg-muted/40 p-2 text-foreground">
             {notice}
+          </div>
+        )}
+
+        {pendingInstallationId && (
+          <div className="space-y-2 rounded border border-amber-500/40 bg-amber-500/10 p-3 text-foreground">
+            <p className="font-medium">Confirm GitHub App installation link</p>
+            <p className="text-muted-foreground">
+              GitHub redirected back with installation{" "}
+              <code className="font-mono text-foreground">#{pendingInstallationId}</code> without a
+              signed state token. For tenant security, Tessivra does not automatically attach
+              installations completed directly on GitHub.
+            </p>
+            {canManage ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  disabled={linking || !status?.configured}
+                  onClick={() => {
+                    void handleConfirmPendingLink();
+                  }}
+                >
+                  {linking ? "Linking..." : "Confirm & link installation"}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={linking}
+                  onClick={() => {
+                    setPendingInstallationId(null);
+                  }}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            ) : (
+              <p className="text-muted-foreground">
+                An organization owner or admin must confirm linking this installation.
+              </p>
+            )}
           </div>
         )}
 

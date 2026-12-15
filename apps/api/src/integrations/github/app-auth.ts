@@ -141,6 +141,10 @@ export class GitHubAppAuthService {
     return this.callbackUrl;
   }
 
+  public getAppId(): string {
+    return this.appId;
+  }
+
   public getAppSlug(): string {
     return this.appSlug;
   }
