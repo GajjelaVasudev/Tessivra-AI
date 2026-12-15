@@ -9,7 +9,11 @@ import {
   GitHubConnector,
   normalizeGitHubResourceFilename,
 } from "../integrations/github/connector.js";
-import { createIntegrationResourceIngestor } from "../integrations/resource-ingestor.js";
+import {
+  createIntegrationFailedDocumentRecoverer,
+  createIntegrationResourceIngestor,
+} from "../integrations/resource-ingestor.js";
+import { AppError } from "../middleware/error-handler.js";
 import type {
   ConnectorExecutionContext,
   NormalizedExternalResource,
@@ -460,4 +464,142 @@ describe("Unified GitHub & Google Drive Source Ingestion", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it("recovers failed documents idempotently without duplicating records or reparsing parsed docs", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tessivra-recover-"));
+    try {
+      const storage = new LocalFilesystemStorage(tmpDir);
+      const failedKey = `${crypto.randomUUID()}.md`;
+      await storage.put(failedKey, Buffer.from("# README\nSample\n", "utf8"));
+      const missingBlobKey = `${crypto.randomUUID()}.md`;
+
+      const docsById = new Map<
+        string,
+        {
+          id: string;
+          organizationId: string;
+          filename: string;
+          storageKey: string;
+          status: string;
+          latestExec: string;
+        }
+      >([
+        [
+          "doc-failed-1",
+          {
+            id: "doc-failed-1",
+            organizationId: "org-a",
+            filename: "Tessivra-AI-README.md",
+            storageKey: failedKey,
+            status: "failed",
+            latestExec: "failed",
+          },
+        ],
+        [
+          "doc-parsed-1",
+          {
+            id: "doc-parsed-1",
+            organizationId: "org-a",
+            filename: "Tessivra-AI-docs-arch.md",
+            storageKey: `${crypto.randomUUID()}.md`,
+            status: "parsed",
+            latestExec: "succeeded",
+          },
+        ],
+        [
+          "doc-already-queued",
+          {
+            id: "doc-already-queued",
+            organizationId: "org-a",
+            filename: "Tessivra-AI-docs-queued.md",
+            storageKey: failedKey,
+            status: "failed",
+            latestExec: "queued",
+          },
+        ],
+        [
+          "doc-missing-blob",
+          {
+            id: "doc-missing-blob",
+            organizationId: "org-a",
+            filename: "Tessivra-AI-missing.md",
+            storageKey: missingBlobKey,
+            status: "failed",
+            latestExec: "failed",
+          },
+        ],
+        [
+          "doc-other-org",
+          {
+            id: "doc-other-org",
+            organizationId: "org-b",
+            filename: "Other-org-README.md",
+            storageKey: failedKey,
+            status: "failed",
+            latestExec: "failed",
+          },
+        ],
+      ]);
+
+      const reparseCalls: string[] = [];
+      let concurrentRace = false;
+
+      const recover = createIntegrationFailedDocumentRecoverer({
+        integrationRepository: {
+          listResourceMappings: vi.fn().mockResolvedValue([
+            { syncState: "active", documentId: "doc-failed-1" },
+            { syncState: "active", documentId: "doc-failed-1" }, // duplicate mapping ignored
+            { syncState: "active", documentId: "doc-parsed-1" },
+            { syncState: "active", documentId: "doc-already-queued" },
+            { syncState: "active", documentId: "doc-missing-blob" },
+            { syncState: "active", documentId: "doc-other-org" },
+            { syncState: "deleted", documentId: "doc-failed-1" },
+          ]),
+        } as never,
+        documentRepository: {
+          findById: vi.fn((id: string) => {
+            const d = docsById.get(id);
+            if (!d) return Promise.resolve(null);
+            return Promise.resolve({
+              document: d,
+              latestAttempt: { executionStatus: d.latestExec },
+              publishedAttempt: null,
+              sections: [],
+              versions: [d],
+            });
+          }),
+        } as never,
+        documentService: {
+          reparseDocument: vi.fn((docId: string, orgId: string) => {
+            expect(orgId).toBe("org-a");
+            if (concurrentRace) {
+              return Promise.reject(
+                new AppError(409, "PARSE_ALREADY_IN_PROGRESS", "Already queued"),
+              );
+            }
+            reparseCalls.push(docId);
+            return Promise.resolve({ id: docId, status: "queued" });
+          }),
+        } as never,
+        storage,
+      });
+
+      const res = await recover({ organizationId: "org-a", connectionId: "conn-1" });
+      expect(reparseCalls).toEqual(["doc-failed-1"]);
+      expect(res.seen).toBe(3); // doc-failed-1, doc-already-queued, doc-missing-blob
+      expect(res.recovered).toBe(1);
+      expect(res.skipped).toBe(1); // doc-already-queued
+      expect(res.failed).toBe(1); // doc-missing-blob
+      expect(res.warnings[0]).toMatch(/missing/i);
+
+      // Concurrent retry yielding PARSE_ALREADY_IN_PROGRESS counts as skipped, never failed
+      concurrentRace = true;
+      const raceRes = await recover({ organizationId: "org-a", connectionId: "conn-1" });
+      expect(raceRes.recovered).toBe(0);
+      expect(raceRes.skipped).toBe(2);
+      expect(raceRes.failed).toBe(1);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

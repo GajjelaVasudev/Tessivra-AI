@@ -1229,7 +1229,7 @@ export class DrizzleIntegrationRepository implements IntegrationRepository {
         ),
       )
       .orderBy(desc(externalResourceMappings.updatedAt))
-      .limit(Math.max(1, Math.min(200, limit)));
+      .limit(Math.max(1, Math.min(500, limit)));
   }
 }
 

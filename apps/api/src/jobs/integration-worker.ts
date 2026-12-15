@@ -52,6 +52,14 @@ export interface IngestExternalResourceResult {
   skippedUnchanged: boolean;
 }
 
+export interface RecoverFailedDocumentsResult {
+  seen: number;
+  recovered: number;
+  skipped: number;
+  failed: number;
+  warnings: string[];
+}
+
 export interface IntegrationWorkerDependencies {
   repository: IntegrationRepository;
   registry: ConnectorRegistry;
@@ -64,6 +72,10 @@ export interface IntegrationWorkerDependencies {
     resource: NormalizedExternalResource;
     existingDocumentId: string | null;
   }) => Promise<IngestExternalResourceResult>;
+  onRecoverFailedDocuments?: (input: {
+    organizationId: string;
+    connectionId: string;
+  }) => Promise<RecoverFailedDocumentsResult>;
 }
 
 export class IntegrationWorker {
@@ -76,6 +88,7 @@ export class IntegrationWorker {
     fn: () => Promise<void>,
   ) => Promise<void>;
   private readonly onIngestResource?: IntegrationWorkerDependencies["onIngestResource"];
+  private readonly onRecoverFailedDocuments?: IntegrationWorkerDependencies["onRecoverFailedDocuments"];
 
   constructor({
     repository,
@@ -84,6 +97,7 @@ export class IntegrationWorker {
     retryLimit = INTEGRATION_JOB_RETRY_LIMIT,
     runInOrgScope,
     onIngestResource,
+    onRecoverFailedDocuments,
   }: IntegrationWorkerDependencies) {
     this.repository = repository;
     this.registry = registry;
@@ -94,6 +108,9 @@ export class IntegrationWorker {
     }
     if (onIngestResource) {
       this.onIngestResource = onIngestResource;
+    }
+    if (onRecoverFailedDocuments) {
+      this.onRecoverFailedDocuments = onRecoverFailedDocuments;
     }
   }
 
@@ -488,19 +505,51 @@ export class IntegrationWorker {
           return;
         }
 
-        const failedEvents = await this.repository.listEvents({
-          organizationId: payload.organizationId,
-          connectionId: connection.id,
-          status: "failed",
-          limit: 50,
-        });
+        const [failedEvents, docRecovery] = await Promise.all([
+          this.repository.listEvents({
+            organizationId: payload.organizationId,
+            connectionId: connection.id,
+            status: "failed",
+            limit: 50,
+          }),
+          this.onRecoverFailedDocuments
+            ? this.onRecoverFailedDocuments({
+                organizationId: payload.organizationId,
+                connectionId: connection.id,
+              })
+            : Promise.resolve<RecoverFailedDocumentsResult>({
+                seen: 0,
+                recovered: 0,
+                skipped: 0,
+                failed: 0,
+                warnings: [],
+              }),
+        ]);
+
+        const totalSeen = docRecovery.seen + failedEvents.length;
+        const recoveryStatus =
+          docRecovery.failed > 0
+            ? docRecovery.recovered > 0 || docRecovery.skipped > 0
+              ? "partial_failure"
+              : "failed"
+            : "succeeded";
+
         await this.repository.completeSyncRun({
           runId: payload.runId,
           organizationId: payload.organizationId,
           connectionId: connection.id,
-          status: "succeeded",
-          itemsSeen: failedEvents.length,
-          itemsSkipped: failedEvents.length,
+          status: recoveryStatus,
+          itemsSeen: totalSeen,
+          itemsIngested: docRecovery.recovered,
+          itemsSkipped: docRecovery.skipped + failedEvents.length,
+          itemsFailed: docRecovery.failed,
+          errorCode:
+            recoveryStatus === "partial_failure"
+              ? "PARTIAL_RECOVERY_FAILURE"
+              : recoveryStatus === "failed"
+                ? "RECOVERY_FAILED"
+                : null,
+          errorMessage: docRecovery.warnings[0] ?? null,
         });
       } catch (err: unknown) {
         const failure = classifyIntegrationFailure(err);

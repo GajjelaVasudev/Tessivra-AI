@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, eq, isNotNull, lt, ne } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, lt, ne } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { GeminiKnowledgeExtractor } from "./ai/gemini-extractor.js";
 import { createApp } from "./app.js";
@@ -27,7 +27,10 @@ import { DriveV3GoogleClient } from "./integrations/google-drive/client.js";
 import { GoogleDriveConnector } from "./integrations/google-drive/connector.js";
 import { GoogleOAuthService } from "./integrations/google-drive/oauth.js";
 import { ConnectorRegistry } from "./integrations/registry.js";
-import { createIntegrationResourceIngestor } from "./integrations/resource-ingestor.js";
+import {
+  createIntegrationFailedDocumentRecoverer,
+  createIntegrationResourceIngestor,
+} from "./integrations/resource-ingestor.js";
 import { PgBossChangeAnalysisQueue } from "./jobs/change-queue.js";
 import { PolicyChangeAnalysisWorker } from "./jobs/change-worker.js";
 import { PgBossExtractQueue } from "./jobs/extract-queue.js";
@@ -303,6 +306,12 @@ async function bootstrap(): Promise<void> {
       documentService,
       documentRepository: repository,
     }),
+    onRecoverFailedDocuments: createIntegrationFailedDocumentRecoverer({
+      integrationRepository,
+      documentRepository: repository,
+      documentService,
+      storage,
+    }),
   });
   await integrationWorker.registerWithBoss(boss);
 
@@ -315,6 +324,20 @@ async function bootstrap(): Promise<void> {
     client: githubApiClient,
     connector: githubConnector,
     webhookSecret: env.GITHUB_WEBHOOK_SECRET,
+    countFailedDocuments: async (documentIds, organizationId) => {
+      if (documentIds.length === 0) return 0;
+      const failedRows = await db
+        .select({ id: documents.id })
+        .from(documents)
+        .where(
+          and(
+            eq(documents.organizationId, organizationId),
+            eq(documents.status, "failed"),
+            inArray(documents.id, documentIds),
+          ),
+        );
+      return failedRows.length;
+    },
     resolveInstallationOwner: async (installationId) => {
       const rows = await systemDb
         .select({

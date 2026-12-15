@@ -61,6 +61,7 @@ export interface GitHubResourceCountsDto {
   deleted: number;
   accessLost: number;
   excluded: number;
+  failedDocuments?: number;
 }
 
 export interface GitHubResourceSummaryDto {
@@ -137,6 +138,7 @@ function toGitHubConnectionDto(
     recentEvents?: IntegrationEventRow[];
     mappings?: ExternalResourceMappingRow[];
     checkpoint?: IntegrationCheckpointRow | null;
+    failedDocumentsCount?: number;
   },
 ): GitHubConnectionDto {
   const parsed = GitHubConfigSchema.safeParse(row.configJson);
@@ -149,7 +151,15 @@ function toGitHubConnectionDto(
   let resourceCounts: GitHubResourceCountsDto | undefined;
   let recentResources: GitHubResourceSummaryDto[] | undefined;
   if (mappings) {
-    resourceCounts = { active: 0, deleted: 0, accessLost: 0, excluded: 0 };
+    resourceCounts = {
+      active: 0,
+      deleted: 0,
+      accessLost: 0,
+      excluded: 0,
+      ...(details.failedDocumentsCount !== undefined
+        ? { failedDocuments: details.failedDocumentsCount }
+        : {}),
+    };
     for (const m of mappings) {
       if (m.syncState === "active") resourceCounts.active += 1;
       else if (m.syncState === "deleted") resourceCounts.deleted += 1;
@@ -255,6 +265,10 @@ export class GitHubIntegrationService {
   private readonly resolveInstallationOwner?: (
     installationId: string,
   ) => Promise<GitHubInstallationOwnerLookup | null>;
+  private readonly countFailedDocuments?: (
+    documentIds: string[],
+    organizationId: string,
+  ) => Promise<number>;
 
   constructor(deps: {
     db: AppDatabase;
@@ -268,6 +282,7 @@ export class GitHubIntegrationService {
     resolveInstallationOwner?: (
       installationId: string,
     ) => Promise<GitHubInstallationOwnerLookup | null>;
+    countFailedDocuments?: (documentIds: string[], organizationId: string) => Promise<number>;
   }) {
     this.db = deps.db;
     this.repository = deps.repository;
@@ -280,6 +295,9 @@ export class GitHubIntegrationService {
     if (deps.resolveInstallationOwner) {
       this.resolveInstallationOwner = deps.resolveInstallationOwner;
     }
+    if (deps.countFailedDocuments) {
+      this.countFailedDocuments = deps.countFailedDocuments;
+    }
   }
 
   public async getStatus(organizationId: string): Promise<GitHubReadinessDto> {
@@ -290,14 +308,27 @@ export class GitHubIntegrationService {
         const [runs, events, mappings, checkpoint] = await Promise.all([
           this.repository.listSyncRuns(row.id, organizationId, 5),
           this.repository.listEvents({ organizationId, connectionId: row.id, limit: 10 }),
-          this.repository.listResourceMappings(row.id, organizationId, 50),
+          this.repository.listResourceMappings(row.id, organizationId, 500),
           this.repository.getCheckpoint(row.id, "default", organizationId),
         ]);
+        const activeDocIds = Array.from(
+          new Set(
+            mappings
+              .filter((m) => m.syncState === "active" && typeof m.documentId === "string")
+              .map((m) => m.documentId as string),
+          ),
+        );
+        const failedDocumentsCount = this.countFailedDocuments
+          ? activeDocIds.length > 0
+            ? await this.countFailedDocuments(activeDocIds, organizationId)
+            : 0
+          : undefined;
         return toGitHubConnectionDto(row, {
           recentRuns: runs,
           recentEvents: events,
           mappings,
           checkpoint,
+          ...(failedDocumentsCount !== undefined ? { failedDocumentsCount } : {}),
         });
       }),
     );

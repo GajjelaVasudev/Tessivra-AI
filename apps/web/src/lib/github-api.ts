@@ -51,6 +51,7 @@ export interface GitHubResourceCounts {
   deleted: number;
   accessLost: number;
   excluded: number;
+  failedDocuments?: number;
 }
 
 export interface GitHubResourceSummary {

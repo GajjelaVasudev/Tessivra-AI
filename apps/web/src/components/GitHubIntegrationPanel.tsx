@@ -534,6 +534,7 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
                     {conn.lastSyncAt ? "Sync incremental" : "Run initial sync"}
                   </Button>
                   {(conn.lastErrorMessage ||
+                    (conn.resourceCounts?.failedDocuments ?? 0) > 0 ||
                     (conn.recentEvents ?? []).some(
                       (e) => e.status === "failed" || e.status === "dead_lettered",
                     )) && (
@@ -544,7 +545,9 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
                         void handleRecover(conn.id);
                       }}
                     >
-                      Recover failed
+                      {(conn.resourceCounts?.failedDocuments ?? 0) > 0
+                        ? `Recover failed (${String(conn.resourceCounts?.failedDocuments)})`
+                        : "Recover failed"}
                     </Button>
                   )}
                   {conn.status !== "disconnected" && (
@@ -581,6 +584,9 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
                     : ""}
                   {conn.resourceCounts.accessLost > 0
                     ? ` · ${String(conn.resourceCounts.accessLost)} access lost`
+                    : ""}
+                  {(conn.resourceCounts.failedDocuments ?? 0) > 0
+                    ? ` · ${String(conn.resourceCounts.failedDocuments)} parse failed`
                     : ""}
                 </span>
               )}

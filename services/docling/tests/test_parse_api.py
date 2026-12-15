@@ -126,6 +126,36 @@ def test_parse_txt_preserves_headings_without_fake_page_numbers(client: TestClie
     assert payload["sections"][1]["sectionPath"] == ["Refund Policy", "Exceptions"]
 
 
+def test_parse_github_markdown_frontmatter_and_headings(client: TestClient) -> None:
+    token = get_settings().internal_token
+    md = (
+        b"---\n"
+        b"source: github\n"
+        b"resource_type: repository_doc\n"
+        b"repository: GajjelaVasudev/Tessivra-AI\n"
+        b"trust_boundary: untrusted_external_content\n"
+        b"---\n\n"
+        b"# Tessivra Architecture\n\n"
+        b"PostgreSQL is the single source of truth.\n\n"
+        b"## Ingestion Pipeline\n\n"
+        b"Docling parses PDF, DOCX, and Markdown files.\n"
+    )
+    res = client.post(
+        "/internal/parse",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("Tessivra-AI-README.md", md, "text/markdown")},
+        data={"mime_type": "text/markdown"},
+    )
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["doclingStatus"] == "success"
+    assert payload["pageCount"] is None
+    headings = [section["heading"] for section in payload["sections"]]
+    assert "Tessivra Architecture" in headings
+    assert "Ingestion Pipeline" in headings
+    assert payload["sections"][-1]["anchor"]["kind"] == "structured_node"
+
+
 def test_parse_oversized_file_returns_413(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     small_settings = SidecarSettings(
         internal_token=get_settings().internal_token,

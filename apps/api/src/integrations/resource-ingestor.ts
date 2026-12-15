@@ -1,8 +1,13 @@
 import crypto from "node:crypto";
 import type { DocumentRepository } from "../db/document-repository.js";
-import type { IngestExternalResourceResult } from "../jobs/integration-worker.js";
+import type { IntegrationRepository } from "../db/integration-repository.js";
+import type {
+  IngestExternalResourceResult,
+  RecoverFailedDocumentsResult,
+} from "../jobs/integration-worker.js";
 import { AppError } from "../middleware/error-handler.js";
 import type { DocumentService } from "../services/document-service.js";
+import type { DocumentStorage } from "../storage/local-storage.js";
 import type { NormalizedExternalResource } from "./types.js";
 
 /**
@@ -75,5 +80,86 @@ export function createIntegrationResourceIngestor(deps: {
       }
       throw err;
     }
+  };
+}
+
+/**
+ * Safely recovers existing failed documents belonging to an integration connection by verifying
+ * tenant ownership and blob presence on disk, then re-queuing parsing through `DocumentService`
+ * (`reparseDocument`) without creating duplicate documents, mappings, or claims.
+ */
+export function createIntegrationFailedDocumentRecoverer(deps: {
+  integrationRepository: IntegrationRepository;
+  documentRepository: DocumentRepository;
+  documentService: DocumentService;
+  storage: DocumentStorage;
+}): (input: {
+  organizationId: string;
+  connectionId: string;
+}) => Promise<RecoverFailedDocumentsResult> {
+  return async ({ organizationId, connectionId }) => {
+    const mappings = await deps.integrationRepository.listResourceMappings(
+      connectionId,
+      organizationId,
+      500,
+    );
+
+    const uniqueDocIds = Array.from(
+      new Set(
+        mappings
+          .filter((m) => m.syncState === "active" && typeof m.documentId === "string")
+          .map((m) => m.documentId as string),
+      ),
+    );
+
+    let seen = 0;
+    let recovered = 0;
+    let skipped = 0;
+    let failed = 0;
+    const warnings: string[] = [];
+
+    for (const docId of uniqueDocIds) {
+      const record = await deps.documentRepository.findById(docId);
+      if (!record || record.document.organizationId !== organizationId) {
+        continue;
+      }
+
+      if (record.document.status !== "failed") {
+        continue;
+      }
+
+      seen += 1;
+
+      const latestExec = record.latestAttempt?.executionStatus;
+      if (latestExec === "queued" || latestExec === "processing") {
+        skipped += 1;
+        continue;
+      }
+
+      const hasBlob = await deps.storage.exists(record.document.storageKey);
+      if (!hasBlob) {
+        failed += 1;
+        warnings.push(
+          `Stored document file missing for ${record.document.filename} (${record.document.id})`,
+        );
+        continue;
+      }
+
+      try {
+        await deps.documentService.reparseDocument(record.document.id, organizationId);
+        recovered += 1;
+      } catch (err: unknown) {
+        if (err instanceof AppError && err.code === "PARSE_ALREADY_IN_PROGRESS") {
+          skipped += 1;
+          continue;
+        }
+        failed += 1;
+        warnings.push(
+          `Failed recovery for ${record.document.filename}: ${err instanceof Error ? err.message : "unknown"}`,
+        );
+      }
+    }
+
+    return { seen, recovered, skipped, failed, warnings };
   };
 }
