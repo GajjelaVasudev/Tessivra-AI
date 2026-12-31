@@ -809,6 +809,7 @@ export class IntegrationService {
     organizationId: string;
     folderIds: string[];
     includeSubfolders?: boolean;
+    mode?: "merge" | "replace";
   }): Promise<{ connection: IntegrationConnectionDto }> {
     const conn = await this.repository.findConnectionById(input.connectionId, input.organizationId);
     if (!conn || conn.connectorType !== "google_drive") {
@@ -851,10 +852,33 @@ export class IntegrationService {
       });
     }
 
+    const mergedFoldersMap = new Map<
+      string,
+      { id: string; name: string; driveId: string | null }
+    >();
+    if ((input.mode ?? "merge") === "merge") {
+      for (const prev of existingConfig.selectedFolders) {
+        mergedFoldersMap.set(prev.id, {
+          id: prev.id,
+          name: prev.name ?? prev.id,
+          driveId: prev.driveId ?? null,
+        });
+      }
+      for (const prevId of existingConfig.folderAllowList) {
+        if (!mergedFoldersMap.has(prevId)) {
+          mergedFoldersMap.set(prevId, { id: prevId, name: prevId, driveId: null });
+        }
+      }
+    }
+    for (const folder of validatedFolders) {
+      mergedFoldersMap.set(folder.id, folder);
+    }
+    const finalFolders = Array.from(mergedFoldersMap.values()).slice(0, 100);
+
     const nextConfig = GoogleDriveConfigSchema.parse({
       ...conn.configJson,
-      folderAllowList: validatedFolders.map((f) => f.id),
-      selectedFolders: validatedFolders,
+      folderAllowList: finalFolders.map((f) => f.id),
+      selectedFolders: finalFolders,
       ...(input.includeSubfolders !== undefined
         ? { includeSubfolders: input.includeSubfolders }
         : {}),

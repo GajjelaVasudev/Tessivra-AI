@@ -170,6 +170,9 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
         getIntegrationConnectionDetail(connectionId, signal).catch(() => null),
       ]);
       if (signal?.aborted) return;
+      setConnections((prev) =>
+        prev.map((c) => (c.id === status.connection.id ? status.connection : c)),
+      );
       setRecentRuns(status.recentRuns);
       setRecentErrors(status.recentErrors);
       setCheckpointSummary(status.checkpointSummary ?? detail?.checkpointSummary ?? null);
@@ -213,6 +216,22 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
       controller.abort();
     };
   }, [selectedId, loadConnectionStatus]);
+
+  const hasActiveRun = recentRuns.some(
+    (run) => run.status === "queued" || run.status === "running",
+  );
+
+  useEffect(() => {
+    if (!selectedId || !hasActiveRun) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void loadConnectionStatus(selectedId, controller.signal);
+    }, 1500);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [selectedId, hasActiveRun, loadConnectionStatus]);
 
   const handleConnectGoogleOAuth = async (reconnectConnectionId?: string) => {
     setSubmitting(true);
@@ -305,14 +324,47 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
       const updated = await updateGoogleDriveFolders(selectedId, {
         folderIds: merged,
         includeSubfolders,
+        mode: "merge",
       });
       setConnections((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-      setSelectedFolderIds(merged);
+      const savedFolders = readSelectedFolders(updated.config);
+      setSelectedFolderIds(savedFolders.map((f) => f.id));
       setManualFolderId("");
-      setStatusMessage(`Saved ${String(merged.length)} authorized folder(s) for synchronization.`);
+      setStatusMessage(
+        `Saved ${String(savedFolders.length)} authorized folder(s) for synchronization.`,
+      );
       await loadConnectionStatus(selectedId);
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to save folder selection");
+    } finally {
+      setSavingFolders(false);
+    }
+  };
+
+  const handleRemoveFolder = async (folderId: string) => {
+    if (!selectedId || !selectedConnection) return;
+    const remaining = readSelectedFolders(selectedConnection.config)
+      .map((f) => f.id)
+      .filter((id) => id !== folderId);
+    if (remaining.length === 0) {
+      setErrorMessage("At least one authorized folder must remain selected.");
+      return;
+    }
+    setSavingFolders(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const updated = await updateGoogleDriveFolders(selectedId, {
+        folderIds: remaining,
+        includeSubfolders,
+        mode: "replace",
+      });
+      setConnections((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setSelectedFolderIds(readSelectedFolders(updated.config).map((f) => f.id));
+      setStatusMessage("Removed folder from authorized synchronization scope.");
+      await loadConnectionStatus(selectedId);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to remove folder");
     } finally {
       setSavingFolders(false);
     }
@@ -326,11 +378,14 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
     setStatusMessage(null);
     try {
       const result = await triggerIntegrationSync(connectionId, mode);
-      setStatusMessage(`Google Drive ${mode} sync job (${result.run.status}) queued cleanly.`);
+      setStatusMessage(
+        `Google Drive ${mode} sync job (${result.run.status}) queued; tracking live progress...`,
+      );
       await loadOverview();
       await loadConnectionStatus(connectionId);
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to trigger synchronization");
+      await loadConnectionStatus(connectionId);
     }
   };
 
@@ -705,8 +760,22 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
                           </span>
                         ) : (
                           readSelectedFolders(selectedConnection.config).map((f) => (
-                            <Badge key={f.id} variant="secondary" className="text-xs">
-                              {f.name ? `${f.name} (${f.id})` : f.id}
+                            <Badge key={f.id} variant="secondary" className="gap-1.5 text-xs">
+                              <span>{f.name ? `${f.name} (${f.id})` : f.id}</span>
+                              {canManage &&
+                                readSelectedFolders(selectedConnection.config).length > 1 && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove folder ${f.name ?? f.id}`}
+                                    disabled={savingFolders}
+                                    onClick={() => {
+                                      void handleRemoveFolder(f.id);
+                                    }}
+                                    className="ml-0.5 rounded px-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                  >
+                                    ×
+                                  </button>
+                                )}
                             </Badge>
                           ))
                         )}
@@ -814,22 +883,69 @@ export function IntegrationsPage({ canManage }: { canManage: boolean }) {
                   )}
 
                 <div className="space-y-2">
+                  {selectedConnection.config.oauthScopeProfile === "drive.file" &&
+                    (resourceCounts?.active ?? 0) === 0 &&
+                    recentRuns.some(
+                      (r) => r.syncMode === "initial" && r.status === "succeeded",
+                    ) && (
+                      <div className="rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+                        Zero documents imported under <span className="font-mono">drive.file</span>.
+                        Google Drive restricts <span className="font-mono">drive.file</span> to
+                        files created or opened by Tessivra. For existing folders, select{" "}
+                        <span className="font-mono">drive.readonly</span> and click Reconnect
+                        Google.
+                      </div>
+                    )}
+
                   <div className="text-xs font-medium text-muted-foreground">
                     Recent Sync Activity &amp; Errors
+                    {hasActiveRun && (
+                      <span className="ml-2 text-primary">
+                        (Sync in progress — auto-refreshing...)
+                      </span>
+                    )}
                   </div>
                   {recentRuns.length === 0 && recentErrors.length === 0 ? (
                     <p className="text-xs text-muted-foreground">No sync runs recorded yet.</p>
                   ) : (
                     <div className="space-y-1.5 text-xs">
                       {recentRuns.slice(0, 5).map((run) => (
-                        <div
-                          key={run.id}
-                          className="flex items-center justify-between rounded bg-muted/40 px-2.5 py-1.5"
-                        >
-                          <span className="font-mono">
-                            {run.syncMode} · {run.itemsIngested} ingested / {run.itemsFailed} failed
-                          </span>
-                          <Badge variant={statusBadgeVariant(run.status)}>{run.status}</Badge>
+                        <div key={run.id} className="space-y-1 rounded bg-muted/40 px-2.5 py-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono">
+                              {run.syncMode} · {run.itemsSeen} seen · {run.itemsIngested} ingested ·{" "}
+                              {run.itemsSkipped} skipped · {run.itemsFailed} failed
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {canManage &&
+                                selectedConnection.hasActiveCredential &&
+                                (run.status === "failed" || run.status === "partial_failure") &&
+                                (run.syncMode === "validation" ||
+                                  run.syncMode === "initial" ||
+                                  run.syncMode === "incremental") && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-5 px-2 text-[11px]"
+                                    onClick={() => {
+                                      void handleSyncMode(
+                                        selectedConnection.id,
+                                        run.syncMode as "validation" | "initial" | "incremental",
+                                      );
+                                    }}
+                                  >
+                                    Retry
+                                  </Button>
+                                )}
+                              <Badge variant={statusBadgeVariant(run.status)}>{run.status}</Badge>
+                            </div>
+                          </div>
+                          {run.errorMessage && (
+                            <div className="text-[11px] text-destructive">
+                              {run.errorCode ? `${run.errorCode}: ` : ""}
+                              {run.errorMessage}
+                            </div>
+                          )}
                         </div>
                       ))}
                       {recentErrors.map((ev) => (

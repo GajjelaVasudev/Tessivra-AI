@@ -1384,6 +1384,69 @@ describe.skipIf(!RUN_PG_TESTS)(
         status: "active",
         hasActiveCredential: true,
       });
+
+      // Saving a new folder preserves existing authorized folders by default (merge), and replace drops old ones explicitly
+      mockDrive.folders.push({
+        id: "folder-extra",
+        name: "Extra Policies",
+        parents: [],
+        driveId: null,
+        modifiedTime: "2026-06-01T00:00:00Z",
+        webViewLink: null,
+      });
+      const mergeFolderRes = await request(app)
+        .put(`/api/integrations/connections/${connId}/folders`)
+        .send({ folderIds: ["folder-extra"] });
+      expect(mergeFolderRes.status).toBe(200);
+      expect(
+        (mergeFolderRes.body as { connection: { config: { folderAllowList: string[] } } })
+          .connection.config.folderAllowList,
+      ).toEqual(expect.arrayContaining(["folder-err", "folder-extra"]));
+
+      const replaceFolderRes = await request(app)
+        .put(`/api/integrations/connections/${connId}/folders`)
+        .send({ folderIds: ["folder-extra"], mode: "replace" });
+      expect(replaceFolderRes.status).toBe(200);
+      expect(
+        (replaceFolderRes.body as { connection: { config: { folderAllowList: string[] } } })
+          .connection.config.folderAllowList,
+      ).toEqual(["folder-extra"]);
+
+      // drive.file returning 0 visible files emits a clear diagnostic warning
+      const emptyOAuthService = new GoogleOAuthService({
+        config: {
+          clientId: "mock-client-id",
+          clientSecret: "mock-client-secret",
+          redirectUri: "http://localhost:4000/api/integrations/google-drive/oauth/callback",
+          stateSecret: "0123456789abcdef0123456789abcdef",
+          allowedRedirectOrigins: ["http://localhost:4000"],
+        },
+      });
+      const emptySyncResult = await new GoogleDriveConnector({
+        driveClient: mockDrive,
+        oauthService: emptyOAuthService,
+        maxUploadBytes: 1024 * 1024,
+      }).runInitialSync(
+        {
+          organizationId: orgId,
+          connectionId: connId,
+          connectorType: "google_drive",
+          config: {
+            oauthScopeProfile: "drive.file",
+            folderAllowList: ["folder-extra"],
+            includeSubfolders: false,
+            includeSharedDrives: true,
+          },
+          credentials: {
+            accessToken: "fresh-access-after-reconn",
+            refreshToken: "fresh-refresh-2",
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        },
+        null,
+      );
+      expect(emptySyncResult.itemsSeen).toBe(0);
+      expect(emptySyncResult.warnings.some((w) => w.includes("drive.file"))).toBe(true);
     }, 20_000);
   },
 );

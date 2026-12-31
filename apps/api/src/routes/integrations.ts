@@ -52,6 +52,7 @@ const ListFoldersQuerySchema = z.object({
 const UpdateFoldersBodySchema = z.object({
   folderIds: z.array(z.string().trim().min(1).max(256)).min(1).max(100),
   includeSubfolders: z.boolean().optional(),
+  mode: z.enum(["merge", "replace"]).optional(),
 });
 
 const TriggerSyncBodySchema = z.object({
@@ -307,6 +308,7 @@ export function createIntegrationsRouter({
           ...(body.includeSubfolders !== undefined
             ? { includeSubfolders: body.includeSubfolders }
             : {}),
+          ...(body.mode ? { mode: body.mode } : {}),
         }),
       );
       res.status(200).json(result);

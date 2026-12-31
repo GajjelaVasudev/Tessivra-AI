@@ -95,6 +95,22 @@ test("Google Drive integration UI supports folder selection, sync triggers, stat
       return;
     }
 
+    if (url.endsWith("/api/integrations/github/status") && method === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          configured: true,
+          webhookConfigured: true,
+          appSlug: "tessivra-app",
+          callbackUrl: "http://localhost:4000/api/integrations/github/install/callback",
+          requiredPermissions: ["metadata:read", "contents:read"],
+          connections: [],
+        }),
+      });
+      return;
+    }
+
     if (url.endsWith("/api/integrations/connectors")) {
       await route.fulfill({
         status: 200,

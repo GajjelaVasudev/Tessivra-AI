@@ -694,6 +694,12 @@ export class GoogleDriveConnector
       return baselineStartToken;
     });
 
+    if (itemsSeen === 0 && config.oauthScopeProfile === "drive.file") {
+      warnings.push(
+        "No visible files found in the selected folder(s). With the drive.file OAuth scope, Google Drive only exposes files created or opened by Tessivra. Reconnect with drive.readonly or re-authorize files to import pre-existing Drive documents.",
+      );
+    }
+
     const nextCheckpoints: SyncCheckpointPayload[] =
       itemsFailed === 0
         ? [
