@@ -296,7 +296,8 @@ export function ClaimsReviewPage() {
                     {run.classificationConfidence !== null &&
                       run.classificationConfidence !== undefined && (
                         <span className="font-mono text-muted-foreground">
-                          {String(Math.round(run.classificationConfidence * 100))}% confidence
+                          {String(Math.round(run.classificationConfidence * 100))}/100 heuristic
+                          score
                         </span>
                       )}
                   </div>
@@ -565,7 +566,7 @@ export function ClaimsReviewPage() {
                       </span>
                       {claim.confidence !== null && (
                         <span className="font-mono text-xs text-muted-foreground">
-                          Confidence: {String(Math.round(claim.confidence * 100))}%
+                          Heuristic score: {String(Math.round(claim.confidence * 100))}/100
                         </span>
                       )}
                       {claim.temporalStatus && (

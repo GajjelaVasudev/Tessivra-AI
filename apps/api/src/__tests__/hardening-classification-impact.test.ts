@@ -22,6 +22,8 @@ import {
   type ClaimCategory,
   type DocumentRow,
   type DocumentSectionRow,
+  type KnowledgeEntityRow,
+  type KnowledgeRelationshipRow,
 } from "../db/schema.js";
 import {
   createTenantAwareDatabaseProxy,
@@ -31,8 +33,9 @@ import {
 import { verifyAndGroundClaims } from "../extraction/evidence-validator.js";
 import { PolicyChangeDetector } from "../impact/change-detector.js";
 import { analyzeOrganizationalImpact } from "../impact/impact-analyzer.js";
-import { extractDurationSignals } from "../impact/rule-signals.js";
+import { classifyClaimContext, extractDurationSignals } from "../impact/rule-signals.js";
 import { PolicyChangeAnalysisWorker } from "../jobs/change-worker.js";
+import { groupImpactFindingsByDocument } from "../services/change-service.js";
 import { detectActiveContradictions } from "../knowledge/contradiction-detector.js";
 import { createDatabaseTenantRunner, type AuthContext } from "../middleware/auth.js";
 import { ChangeAnalysisService } from "../services/change-service.js";
@@ -114,9 +117,14 @@ function makeClaimDetail(input: {
   deadlineOrDuration?: string | null;
   validationStatus?: "accepted" | "flagged" | "rejected";
   validationIssues?: string[];
+  sourceSection?: string;
+  sectionHeading?: string;
+  temporalStatus?: "current" | "superseded" | "historical" | "future";
+  isActive?: boolean;
 }): ClaimDetailRecord {
   const claimId = input.id ?? crypto.randomUUID();
   const sectionId = crypto.randomUUID();
+  const heading = input.sectionHeading ?? input.sourceSection ?? "Refund Verification";
   return {
     claim: {
       id: claimId,
@@ -133,7 +141,7 @@ function makeClaimDetail(input: {
       applicabilityScope: null,
       effectiveDate: null,
       deadlineOrDuration: input.deadlineOrDuration ?? null,
-      sourceSection: "Refund Verification",
+      sourceSection: input.sourceSection ?? heading,
       sourcePage: 1,
       amendmentDetails: null,
       confidence: 0.9,
@@ -143,13 +151,13 @@ function makeClaimDetail(input: {
       reviewStatus: "proposed",
       reviewedBy: null,
       reviewedAt: null,
-      isActive: true,
+      isActive: input.isActive ?? true,
       validFrom: null,
       validUntil: null,
       observedAt: new Date(),
       supersededAt: null,
       supersededByClaimId: null,
-      temporalStatus: "current",
+      temporalStatus: input.temporalStatus ?? "current",
       embeddingContentHash: null,
       embeddingModel: null,
       embedding: null,
@@ -178,12 +186,12 @@ function makeClaimDetail(input: {
             bbox: null,
             charspan: null,
             doclingItemRef: null,
-            sectionPath: ["Refund Verification"],
+            sectionPath: [heading],
           },
           createdAt: new Date(),
         },
-        sectionHeading: "Refund Verification",
-        sectionPath: ["Refund Verification"],
+        sectionHeading: heading,
+        sectionPath: [heading],
       },
     ],
   };
@@ -841,6 +849,311 @@ describe("Final Hardening Sprint — Extraction, Comparison, Classification & Pr
     // Both distinct policy changes produce separate findings for the same SOP claim
     expect(findings.filter((f) => f.affectedClaimId === sopClaim.claim.id)).toHaveLength(2);
     expect(new Set(findings.map((f) => f.findingFingerprint)).size).toBe(2);
+  });
+
+  it("suppresses code return/schema/demo/historical noise, enforces context classification, grounds SOP teams, and groups document findings", () => {
+    const policyV1 = makeDoc(crypto.randomUUID(), "Refund Policy.docx", "org-test", 1);
+    const policyV2 = makeDoc(crypto.randomUUID(), "Refund Policy.docx", "org-test", 2);
+    const techAuthDoc = makeDoc(crypto.randomUUID(), "security-architecture.md");
+    const techDemoDoc = makeDoc(crypto.randomUUID(), "system-architecture.md");
+    const changelogDoc = makeDoc(crypto.randomUUID(), "release-notes.md");
+    const ambiguousDoc = makeDoc(crypto.randomUUID(), "legacy-handoff-notes.md");
+    const sopDoc = makeDoc(crypto.randomUUID(), "Support SOP.docx");
+
+    const prevClaim = makeClaimDetail({
+      documentId: policyV1.id,
+      documentFilename: policyV1.filename,
+      category: "deadline",
+      claimStatement: "Customers may request a refund within 7 calendar days of purchase.",
+      subject: "Customers",
+      predicate: "may request a refund within",
+      objectValue: "7 calendar days",
+      quote: "Customers may request a refund within 7 calendar days of purchase.",
+    });
+    const newClaim = makeClaimDetail({
+      documentId: policyV2.id,
+      documentFilename: policyV2.filename,
+      category: "deadline",
+      claimStatement: "Customers may request a refund within 14 calendar days of purchase.",
+      subject: "Customers",
+      predicate: "may request a refund within",
+      objectValue: "14 calendar days",
+      quote: "Customers may request a refund within 14 calendar days of purchase.",
+    });
+
+    // Software `return` statements & poisoned `Refund Processing` KG edge on tech docs must NOT match
+    const authClaim = makeClaimDetail({
+      documentId: techAuthDoc.id,
+      documentFilename: techAuthDoc.filename,
+      sourceSection: "Authentication Flow",
+      category: "requirement",
+      claimStatement: "Middleware must verify the session cookie and return 401 if expired.",
+      subject: "Middleware",
+      predicate: "must return",
+      objectValue: "401 if expired",
+      quote: "API middleware verifies the HTTP-only cookie and returns 401 if absent.",
+    });
+    const demoWalkthroughClaim = makeClaimDetail({
+      documentId: techDemoDoc.id,
+      documentFilename: techDemoDoc.filename,
+      sourceSection: "2. End-to-End Flow: Refund Policy Demo (7 Days -> 14 Days)",
+      category: "deadline",
+      claimStatement:
+        "For example, uploading a 7-day refund policy demo fixture triggers analysis.",
+      subject: "Demo fixture",
+      predicate: "uses",
+      objectValue: "7-day refund policy",
+      quote: "For example, user uploads refund-policy-v1.docx with a 7-day refund policy.",
+    });
+    const historicalNoteClaim = makeClaimDetail({
+      documentId: changelogDoc.id,
+      documentFilename: changelogDoc.filename,
+      sourceSection: "Changelog v1.0",
+      category: "deadline",
+      claimStatement: "Previously the refund window was 7 calendar days prior to the revision.",
+      subject: "Historical refund window",
+      predicate: "was",
+      objectValue: "7 calendar days",
+      quote: "Previously the refund window was 7 calendar days prior to the revision.",
+    });
+    const ambiguousClaim = makeClaimDetail({
+      documentId: ambiguousDoc.id,
+      documentFilename: ambiguousDoc.filename,
+      sourceSection: "Operations Transition",
+      category: "requirement",
+      claimStatement:
+        "Legacy policy specifies 7 calendar days, though agents must honor current guidance.",
+      subject: "Agents",
+      predicate: "must honor",
+      objectValue: "7 calendar days legacy policy",
+      quote: "Legacy policy states 7 calendar days, and agents must verify refund requests.",
+    });
+
+    // Two outdated claims in SOP (neither repeating team name in its own text) + one grounded team claim + one dependency claim
+    const sopDeadlineA = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      sourceSection: "Step 2 — Check Refund Window",
+      category: "procedure",
+      claimStatement: "Check whether the purchase occurred within 7 calendar days of delivery.",
+      subject: "Purchase",
+      predicate: "must be within",
+      objectValue: "7 calendar days",
+      quote: "Determine whether the request was submitted within 7 calendar days of purchase.",
+    });
+    const sopDeadlineB = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      sourceSection: "Step 2b — Standard Eligibility Cutoff",
+      category: "procedure",
+      claimStatement: "Refunds older than 7 calendar days require supervisor escalation.",
+      subject: "Refunds",
+      predicate: "older than require",
+      objectValue: "7 calendar days",
+      quote: "Refund requests older than 7 calendar days require supervisor notice.",
+    });
+    const sopTeamGrounding = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      sourceSection: "Step 1 — Intake",
+      category: "procedure",
+      claimStatement: "Customer Support agents confirm the customer identity.",
+      subject: "Customer Support",
+      predicate: "confirms",
+      objectValue: "customer identity",
+      quote: "Customer Support confirms identity and logs the order reference.",
+    });
+    const sopPolicyDep = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: sopDoc.filename,
+      sourceSection: "Policy Sync",
+      category: "requirement",
+      claimStatement:
+        "This procedure must be reviewed if Customer Refund Policy (POL-REF-001) changes.",
+      subject: "This procedure",
+      predicate: "must be reviewed if",
+      objectValue: "Customer Refund Policy changes",
+      quote: "This procedure must be reviewed if Customer Refund Policy (POL-REF-001) changes.",
+    });
+
+    // Verify claim context classification directly (never by filename alone)
+    expect(classifyClaimContext(demoWalkthroughClaim).kind).toBe("illustrative_or_demo");
+    expect(classifyClaimContext(historicalNoteClaim).kind).toBe("historical_or_superseded");
+    expect(classifyClaimContext(ambiguousClaim).kind).toBe("ambiguous_context");
+    const historicalNamedOperational = makeClaimDetail({
+      documentId: sopDoc.id,
+      documentFilename: "Historical Archive Notes 2024.docx",
+      sourceSection: "Active Eligibility",
+      category: "deadline",
+      claimStatement: "Customers may request a refund within 7 calendar days.",
+      subject: "Customers",
+      predicate: "may request a refund within",
+      objectValue: "7 calendar days",
+      quote: "Customers may request a refund within 7 calendar days.",
+    });
+    expect(classifyClaimContext(historicalNamedOperational).kind).toBe("operational");
+
+    const poisonedProcessEntity: KnowledgeEntityRow = {
+      id: crypto.randomUUID(),
+      organizationId: "org-test",
+      entityType: "process",
+      canonicalName: "Refund Processing",
+      normalizedName: "refund processing",
+      description: null,
+      sourceDocumentId: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const poisonedAuthEdge: KnowledgeRelationshipRow = {
+      id: crypto.randomUUID(),
+      organizationId: "org-test",
+      relationType: "affects_process",
+      sourceEntityId: null,
+      targetEntityId: poisonedProcessEntity.id,
+      sourceClaimId: authClaim.claim.id,
+      targetClaimId: null,
+      sourceDocumentId: null,
+      targetDocumentId: null,
+      evidenceId: null,
+      confidence: 0.85,
+      rationale: "Legacy broad return match",
+      status: "proposed",
+      documentId: techAuthDoc.id,
+      documentVersionNumber: 1,
+      extractionRunId: null,
+      changeAnalysisId: null,
+      sectionId: null,
+      pageNo: null,
+      verbatimQuote: null,
+      charStart: null,
+      charEnd: null,
+      anchor: null,
+      relationshipFingerprint: crypto.createHash("sha256").update("poisoned-auth").digest("hex"),
+      validFrom: null,
+      validUntil: null,
+      observedAt: new Date(),
+      supersededAt: null,
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const validPolicyEdge: KnowledgeRelationshipRow = {
+      ...poisonedAuthEdge,
+      id: crypto.randomUUID(),
+      sourceClaimId: newClaim.claim.id,
+      documentId: policyV2.id,
+      relationshipFingerprint: crypto.createHash("sha256").update("valid-policy").digest("hex"),
+    };
+
+    const findings = analyzeOrganizationalImpact({
+      changes: [
+        {
+          previousClaimId: prevClaim.claim.id,
+          newClaimId: newClaim.claim.id,
+          changeType: "modified",
+          significance: "high",
+          affectedConcept: "refund eligibility window",
+          changeField: "duration",
+          previousValue: "7 calendar days",
+          newValue: "14 calendar days",
+          direction: "increased",
+          explanation: "Refund window changed from 7 calendar days to 14 calendar days.",
+          previousEvidence: [],
+          newEvidence: [],
+          changeFingerprint: "fp-gen-k",
+          confidence: 0.96,
+        },
+      ],
+      candidateDocuments: [
+        { document: techAuthDoc, claims: [authClaim] },
+        { document: techDemoDoc, claims: [demoWalkthroughClaim] },
+        { document: changelogDoc, claims: [historicalNoteClaim] },
+        { document: ambiguousDoc, claims: [ambiguousClaim] },
+        {
+          document: sopDoc,
+          claims: [sopDeadlineA, sopDeadlineB, sopTeamGrounding, sopPolicyDep],
+        },
+      ],
+      previousClaims: [prevClaim],
+      newClaims: [newClaim],
+      knowledgeGraph: {
+        entities: [poisonedProcessEntity],
+        relationships: [poisonedAuthEdge, validPolicyEdge],
+      },
+      analysisGeneration: 1,
+    });
+
+    // Zero false positives on techAuth, techDemo, or changelog
+    expect(findings.some((f) => f.affectedDocumentId === techAuthDoc.id)).toBe(false);
+    expect(findings.some((f) => f.affectedDocumentId === techDemoDoc.id)).toBe(false);
+    expect(findings.some((f) => f.affectedDocumentId === changelogDoc.id)).toBe(false);
+
+    // Ambiguous historical/active claim becomes potentially_affected + uncertain (never confirmed_outdated)
+    const ambFinding = findings.find((f) => f.affectedDocumentId === ambiguousDoc.id);
+    expect(ambFinding?.impactClassification).toBe("potentially_affected");
+    expect(ambFinding?.relationshipType).toBe("uncertain");
+    expect(ambFinding?.affectedTeams).toEqual([]);
+
+    // Operational SOP stale claim inherits verified SOP team instead of appearing Unlinked
+    const sopStaleFindings = findings.filter(
+      (f) => f.affectedDocumentId === sopDoc.id && f.impactClassification === "confirmed_outdated",
+    );
+    expect(sopStaleFindings).toHaveLength(2);
+    expect(sopStaleFindings[0]?.affectedTeams).toContain("Customer Support");
+
+    // Document-level grouping consolidates the 2 stale SOP rules while keeping the dependency review separate
+    const dtos = findings.map((f, idx) => ({
+      id: `f-${String(idx)}`,
+      organizationId: "org-test",
+      analysisId: "analysis-k",
+      claimChangeId: f.claimChangeFingerprint,
+      changedClaimId: f.changedClaimId,
+      affectedDocumentId: f.affectedDocumentId,
+      affectedDocumentFilename:
+        f.affectedDocumentId === sopDoc.id ? sopDoc.filename : ambiguousDoc.filename,
+      affectedClaimId: f.affectedClaimId,
+      affectedClaimStatement: null,
+      impactClassification: f.impactClassification,
+      impactCategory: f.impactCategory,
+      relationshipType: f.relationshipType,
+      relationshipExplanation: f.relationshipExplanation,
+      previousRuleSummary: f.previousRuleSummary,
+      revisedRuleSummary: f.revisedRuleSummary,
+      affectedTeams: f.affectedTeams,
+      affectedProcesses: f.affectedProcesses,
+      matchedEntityIds: f.matchedEntityIds,
+      reason: f.reason,
+      recommendedAction: f.recommendedAction,
+      previousPolicyEvidence: f.previousPolicyEvidence,
+      updatedPolicyEvidence: f.updatedPolicyEvidence,
+      affectedDocumentEvidence: f.affectedDocumentEvidence,
+      confidence: f.confidence,
+      confidenceRationale: f.confidenceRationale,
+      confidenceFactors: f.confidenceFactors,
+      severity: f.severity,
+      severityRationale: f.severityRationale,
+      findingVersion: 1,
+      previousFindingId: null,
+      version: 1,
+      reviewStatus: "proposed",
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      decisions: [],
+    }));
+    const grouped = groupImpactFindingsByDocument(dtos);
+    const sopConfirmedGroup = grouped.find(
+      (g) => g.affectedDocumentId === sopDoc.id && g.impactClassification === "confirmed_outdated",
+    );
+    const sopPotentiallyGroup = grouped.find(
+      (g) =>
+        g.affectedDocumentId === sopDoc.id && g.impactClassification === "potentially_affected",
+    );
+    expect(sopConfirmedGroup?.claimCount).toBe(2);
+    expect(sopConfirmedGroup?.claims).toHaveLength(2);
+    expect(sopPotentiallyGroup?.claimCount).toBe(1);
   });
 });
 

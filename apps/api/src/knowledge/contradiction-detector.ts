@@ -1,6 +1,10 @@
 import type { ClaimDetailRecord } from "../db/extraction-repository.js";
 import type { EvidenceSnapshot } from "../db/schema.js";
-import { extractRuleSignals, toEvidenceSnapshots } from "../impact/rule-signals.js";
+import {
+  classifyClaimContext,
+  extractRuleSignals,
+  toEvidenceSnapshots,
+} from "../impact/rule-signals.js";
 import { doEffectiveWindowsOverlap } from "./temporal.js";
 
 export interface ContradictionPairResult {
@@ -255,8 +259,9 @@ export function detectActiveContradictions(input: {
   const seenPairs = new Set<string>();
   const supersededIds = input.supersededClaimIds ?? new Set<string>();
 
-  // Only compare grounded, non-rejected, non-superseded, implemented active claims (exclude
-  // unmerged GitHub PR proposals, reported GitHub issues, and deleted/access-lost external resources)
+  // Only compare grounded, non-rejected, non-superseded, implemented operational claims (exclude
+  // future-effective claims, illustrative/demo/historical sections, unmerged GitHub PR proposals,
+  // reported GitHub issues, and deleted/access-lost external resources)
   const candidates = input.claims.filter(
     (c) =>
       c.evidence.length > 0 &&
@@ -264,11 +269,13 @@ export function detectActiveContradictions(input: {
       c.claim.isActive &&
       c.claim.temporalStatus !== "superseded" &&
       c.claim.temporalStatus !== "historical" &&
+      c.claim.temporalStatus !== "future" &&
       c.sourceClassification !== "proposed_change" &&
       c.sourceClassification !== "reported_requirement" &&
       c.sourceSyncState !== "deleted" &&
       c.sourceSyncState !== "access_lost" &&
-      !supersededIds.has(c.claim.id),
+      !supersededIds.has(c.claim.id) &&
+      classifyClaimContext(c).kind === "operational",
   );
 
   const enriched = candidates.map((rec) => {

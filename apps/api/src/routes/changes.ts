@@ -14,7 +14,10 @@ import {
   type TenantTransactionRunner,
 } from "../middleware/auth.js";
 import { AppError } from "../middleware/error-handler.js";
-import type { ChangeAnalysisService } from "../services/change-service.js";
+import {
+  groupImpactFindingsByDocument,
+  type ChangeAnalysisService,
+} from "../services/change-service.js";
 
 const CompareVersionsBodySchema = z.object({
   previousDocumentId: z.uuid("previousDocumentId must be a valid UUID"),
@@ -117,7 +120,7 @@ export function createChangesRouter({ changeService, tenantRunner }: ChangesRout
         ...(query.reviewStatus ? { reviewStatus: query.reviewStatus } : {}),
       }),
     );
-    res.status(200).json({ items });
+    res.status(200).json({ items, groupedItems: groupImpactFindingsByDocument(items) });
   });
 
   return router;
@@ -145,7 +148,10 @@ export function createImpactFindingsRouter({
         ...(query.offset !== undefined ? { offset: query.offset } : {}),
       }),
     );
-    res.status(200).json(result);
+    res.status(200).json({
+      ...result,
+      groupedItems: groupImpactFindingsByDocument(result.items),
+    });
   });
 
   router.post("/:findingId/approve", requirePermission("change", "review"), async (req, res) => {

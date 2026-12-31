@@ -92,6 +92,29 @@ export interface ImpactFindingDto {
   decisions: ImpactReviewDecisionDto[];
 }
 
+export interface GroupedImpactFindingDto {
+  groupKey: string;
+  analysisId: string;
+  claimChangeId: string;
+  affectedDocumentId: string;
+  affectedDocumentFilename: string;
+  affectedSource?: DocumentSourceProvenance;
+  impactClassification: string;
+  impactCategory: string;
+  relationshipType: string;
+  highestSeverity: string;
+  maxConfidence: number | null;
+  affectedTeams: string[];
+  affectedProcesses: string[];
+  recommendedAction: string;
+  reason: string;
+  claimCount: number;
+  pendingCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  claims: ImpactFindingDto[];
+}
+
 export interface ChangeAnalysisDto {
   id: string;
   organizationId: string;
@@ -124,6 +147,7 @@ export interface ChangeAnalysisDto {
   updatedAt: string;
   changes: ClaimChangeDto[];
   findings: ImpactFindingDto[];
+  groupedFindings: GroupedImpactFindingDto[];
 }
 
 export function toClaimChangeDto(row: ClaimChangeRow): ClaimChangeDto {
@@ -208,7 +232,140 @@ export function toImpactFindingDto(record: ImpactFindingDetailRecord): ImpactFin
   };
 }
 
+const SEVERITY_ORDER: Record<string, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+const CLASSIFICATION_ORDER: Record<string, number> = {
+  confirmed_outdated: 3,
+  potentially_affected: 2,
+  related_unaffected: 1,
+};
+
+const RELATIONSHIP_ORDER: Record<string, number> = {
+  direct: 3,
+  indirect: 2,
+  uncertain: 1,
+};
+
+function normalizeRemediationBucket(action: string, category: string): string {
+  const trimmed = action.trim().toLowerCase();
+  if (/^update\s+/i.test(trimmed)) return `update:${category}`;
+  if (/^reconcile\s+/i.test(trimmed)) return `reconcile:${category}`;
+  if (/^remove\s+/i.test(trimmed)) return `remove:${category}`;
+  if (/^(?:review|verify)\s+/i.test(trimmed)) return `review:${category}`;
+  if (/^triage\s+/i.test(trimmed)) return `triage:${category}`;
+  return `${category}:${trimmed.slice(0, 48)}`;
+}
+
+/**
+ * Consolidates claim-level findings into document-level groups while keeping distinct
+ * classifications, distinct remediation actions, and full claim-level evidence accessible.
+ */
+export function groupImpactFindingsByDocument(
+  findings: ImpactFindingDto[],
+): GroupedImpactFindingDto[] {
+  const groups = new Map<string, ImpactFindingDto[]>();
+  for (const finding of findings) {
+    const actionBucket =
+      finding.impactClassification === "related_unaffected"
+        ? "unaffected"
+        : normalizeRemediationBucket(finding.recommendedAction, finding.impactCategory);
+    const key = `${finding.affectedDocumentId}::${finding.claimChangeId}::${finding.impactClassification}::${actionBucket}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.push(finding);
+    } else {
+      groups.set(key, [finding]);
+    }
+  }
+
+  const out: GroupedImpactFindingDto[] = [];
+  for (const [groupKey, groupClaims] of groups.entries()) {
+    const sortedClaims = [...groupClaims].sort((a, b) => {
+      const sevDiff = (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0);
+      if (sevDiff !== 0) return sevDiff;
+      const confDiff = (b.confidence ?? 0) - (a.confidence ?? 0);
+      if (confDiff !== 0) return confDiff;
+      return a.id.localeCompare(b.id);
+    });
+    const lead = sortedClaims[0];
+    if (!lead) continue;
+    const teamSet = new Set<string>();
+    const processSet = new Set<string>();
+    let maxConfidence: number | null = null;
+    let highestSeverity = lead.severity;
+    let strongestRelationship = lead.relationshipType;
+    let pendingCount = 0;
+    let approvedCount = 0;
+    let rejectedCount = 0;
+
+    for (const c of sortedClaims) {
+      for (const t of c.affectedTeams) teamSet.add(t);
+      for (const p of c.affectedProcesses) processSet.add(p);
+      if (c.confidence !== null && (maxConfidence === null || c.confidence > maxConfidence)) {
+        maxConfidence = c.confidence;
+      }
+      if ((SEVERITY_ORDER[c.severity] ?? 0) > (SEVERITY_ORDER[highestSeverity] ?? 0)) {
+        highestSeverity = c.severity;
+      }
+      if (
+        (RELATIONSHIP_ORDER[c.relationshipType] ?? 0) >
+        (RELATIONSHIP_ORDER[strongestRelationship] ?? 0)
+      ) {
+        strongestRelationship = c.relationshipType;
+      }
+      if (c.reviewStatus === "approved") approvedCount += 1;
+      else if (c.reviewStatus === "rejected") rejectedCount += 1;
+      else pendingCount += 1;
+    }
+
+    out.push({
+      groupKey,
+      analysisId: lead.analysisId,
+      claimChangeId: lead.claimChangeId,
+      affectedDocumentId: lead.affectedDocumentId,
+      affectedDocumentFilename: lead.affectedDocumentFilename,
+      ...(lead.affectedSource ? { affectedSource: lead.affectedSource } : {}),
+      impactClassification: lead.impactClassification,
+      impactCategory: lead.impactCategory,
+      relationshipType: strongestRelationship,
+      highestSeverity,
+      maxConfidence,
+      affectedTeams: [...teamSet].sort(),
+      affectedProcesses: [...processSet].sort(),
+      recommendedAction: lead.recommendedAction,
+      reason:
+        sortedClaims.length === 1
+          ? lead.reason
+          : `${String(sortedClaims.length)} claims in "${lead.affectedDocumentFilename}" match this remediation group. ${lead.reason}`,
+      claimCount: sortedClaims.length,
+      pendingCount,
+      approvedCount,
+      rejectedCount,
+      claims: sortedClaims,
+    });
+  }
+
+  return out.sort((a, b) => {
+    const classDiff =
+      (CLASSIFICATION_ORDER[b.impactClassification] ?? 0) -
+      (CLASSIFICATION_ORDER[a.impactClassification] ?? 0);
+    if (classDiff !== 0) return classDiff;
+    const sevDiff =
+      (SEVERITY_ORDER[b.highestSeverity] ?? 0) - (SEVERITY_ORDER[a.highestSeverity] ?? 0);
+    if (sevDiff !== 0) return sevDiff;
+    const confDiff = (b.maxConfidence ?? 0) - (a.maxConfidence ?? 0);
+    if (confDiff !== 0) return confDiff;
+    return a.affectedDocumentFilename.localeCompare(b.affectedDocumentFilename);
+  });
+}
+
 export function toChangeAnalysisDto(record: ChangeAnalysisDetailRecord): ChangeAnalysisDto {
+  const findings = record.findings.map(toImpactFindingDto);
   return {
     id: record.analysis.id,
     organizationId: record.analysis.organizationId,
@@ -240,7 +397,8 @@ export function toChangeAnalysisDto(record: ChangeAnalysisDetailRecord): ChangeA
     createdAt: record.analysis.createdAt.toISOString(),
     updatedAt: record.analysis.updatedAt.toISOString(),
     changes: record.changes.map(toClaimChangeDto),
-    findings: record.findings.map(toImpactFindingDto),
+    findings,
+    groupedFindings: groupImpactFindingsByDocument(findings),
   };
 }
 

@@ -668,4 +668,82 @@ describe("Cross-Source Change Intelligence (GitHub <-> Google Drive)", () => {
     });
     expect(contradictions).toHaveLength(0);
   });
+
+  it("enforces contradiction precision: keeps genuine cross/same-doc conflicts while rejecting illustrative demos and future rules", () => {
+    const policyDocId = crypto.randomUUID();
+    const faqDocId = crypto.randomUUID();
+    const demoDocId = crypto.randomUUID();
+    const futureDocId = crypto.randomUUID();
+
+    const policy14Eligibility = makeClaim({
+      docId: policyDocId,
+      filename: "Refund Policy.docx",
+      heading: "Eligibility",
+      statement: "Customers may request a refund within 14 calendar days of the purchase date.",
+      quote: "Customers may request a refund within 14 calendar days of the purchase date.",
+      objectValue: "14 calendar days",
+    });
+
+    const policy7Internal = makeClaim({
+      docId: policyDocId,
+      filename: "Refund Policy.docx",
+      heading: "Refund Window",
+      statement: "Customers must submit requests within 7 calendar days of purchase.",
+      quote: "Customers must submit requests within 7 calendar days of purchase.",
+      objectValue: "7 calendar days",
+    });
+
+    const faq7Active = makeClaim({
+      docId: faqDocId,
+      filename: "Refund FAQ.docx",
+      heading: "Q: How long do I have to request a refund?",
+      statement: "You may request a refund within 7 calendar days of your purchase date.",
+      quote: "You may request a refund within 7 calendar days of your purchase date.",
+      objectValue: "7 calendar days",
+    });
+
+    const demo14Walkthrough = makeClaim({
+      docId: demoDocId,
+      filename: "Tessivra-AI-docs-architecture-system-architecture.md",
+      heading: "2. End-to-End Flow: Refund Policy Demo (7 Days -> 14 Days)",
+      statement:
+        "User uploads refund-policy-v2.pdf with a 14-day refund window effective from 2027-01-01.",
+      quote: "User uploads refund-policy-v2.pdf with a 14-day refund window.",
+      objectValue: "14-day refund window",
+    });
+
+    const future14Claim: ClaimDetailRecord = {
+      ...makeClaim({
+        docId: futureDocId,
+        filename: "Scheduled Refund Policy 2027.docx",
+        heading: "Future Effective Rule",
+        statement: "Effective 2027-01-01, refunds are allowed within 14 calendar days of purchase.",
+        quote: "Effective 2027-01-01, refunds are allowed within 14 calendar days of purchase.",
+        objectValue: "14 calendar days",
+      }),
+      claim: {
+        ...makeClaim({
+          docId: futureDocId,
+          filename: "Scheduled Refund Policy 2027.docx",
+          heading: "Future Effective Rule",
+          statement:
+            "Effective 2027-01-01, refunds are allowed within 14 calendar days of purchase.",
+          quote: "Effective 2027-01-01, refunds are allowed within 14 calendar days of purchase.",
+          objectValue: "14 calendar days",
+        }).claim,
+        temporalStatus: "future",
+        validFrom: new Date("2027-01-01T00:00:00.000Z"),
+      },
+    };
+
+    const detected = detectActiveContradictions({
+      claims: [policy14Eligibility, policy7Internal, faq7Active, demo14Walkthrough, future14Claim],
+    });
+
+    // Only the two genuine conflicts remain: (policy14 <-> policy7Internal) and (policy14 <-> faq7Active)
+    expect(detected).toHaveLength(2);
+    const pairIds = detected.flatMap((d) => [d.sourceClaimId, d.targetClaimId]);
+    expect(pairIds).not.toContain(demo14Walkthrough.claim.id);
+    expect(pairIds).not.toContain(future14Claim.claim.id);
+  });
 });

@@ -19,6 +19,7 @@ import {
 import { doEffectiveWindowsOverlap } from "../knowledge/temporal.js";
 import type { DetectedClaimChange } from "./change-detector.js";
 import {
+  classifyClaimContext,
   extractDomainTokens,
   extractDurationSignals,
   extractGroundedTeamsAndProcesses,
@@ -117,6 +118,39 @@ const GENERIC_NON_DOMAIN_TOKENS = new Set([
   "september",
   "october",
   "november",
+  "verified",
+  "verify",
+  "verification",
+  "confirm",
+  "confirmed",
+  "confirming",
+  "claim",
+  "claims",
+  "evidence",
+  "record",
+  "recorded",
+  "recording",
+  "sections",
+  "workflow",
+  "workflows",
+  "outcome",
+  "outcomes",
+  "details",
+  "information",
+  "check",
+  "checking",
+  "determine",
+  "history",
+  "historical",
+  "system",
+  "user",
+  "users",
+  "admin",
+  "analysis",
+  "decision",
+  "decisions",
+  "report",
+  "reports",
 ]);
 
 const METADATA_OR_DISCLAIMER_CLAIM_PATTERN =
@@ -487,9 +521,48 @@ export function analyzeOrganizationalImpact(input: {
       const candIsReportedIssue =
         candidateDoc.sourceProvenance?.statusClassification === "reported_requirement";
 
+      // For operational SOP/procedure documents, collect verified teams explicitly named in
+      // operational claims of that same document so an individual SOP rule (e.g. a deadline step
+      // without repeating the team name in the same sentence) still attributes to its SOP team.
+      const isOperationalSopDoc =
+        /\b(?:sop|standard\s+operating\s+procedure|procedure|runbook|playbook)\b/i.test(
+          candidateDoc.document.filename,
+        );
+      const sopDocGroundedTeams = new Set<string>();
+      if (isOperationalSopDoc) {
+        for (const docClaim of candidateDoc.claims) {
+          if (docClaim.evidence.length === 0 || isNonOperationalMetadataClaim(docClaim)) {
+            continue;
+          }
+          if (classifyClaimContext(docClaim).kind !== "operational") {
+            continue;
+          }
+          for (const eid of graph.teamEntityIdsByClaimId.get(docClaim.claim.id) ?? []) {
+            const ent = graph.entityById.get(eid);
+            if (ent) sopDocGroundedTeams.add(ent.canonicalName);
+          }
+          const claimGrounded = extractGroundedTeamsAndProcesses([
+            docClaim.claim.subject,
+            docClaim.claim.claimStatement,
+            ...docClaim.evidence.map(
+              (e) => `${e.sectionHeading ?? ""} ${e.evidence.verbatimQuote}`,
+            ),
+          ]);
+          for (const t of claimGrounded.teams) sopDocGroundedTeams.add(t);
+        }
+      }
+
       for (const claimRecord of candidateDoc.claims) {
         // Never mark a document affected without verified supporting evidence or from metadata/disclaimers
         if (claimRecord.evidence.length === 0 || isNonOperationalMetadataClaim(claimRecord)) {
+          continue;
+        }
+
+        const claimContext = classifyClaimContext(claimRecord);
+        if (
+          claimContext.kind === "illustrative_or_demo" ||
+          claimContext.kind === "historical_or_superseded"
+        ) {
           continue;
         }
 
@@ -526,14 +599,22 @@ export function analyzeOrganizationalImpact(input: {
           continue;
         }
 
-        const candEntityIds =
-          graph.entityIdsByClaimId.get(claimRecord.claim.id) ?? new Set<string>();
-        const sharedEntityIds = [...candEntityIds].filter((id) => changedEntityIds.has(id));
-
         const claimCoreTopics = extractCoreDomainTopics(
           `${claimRecord.claim.subject} ${claimRecord.claim.predicate} ${claimRecord.claim.claimStatement} ${claimRecord.claim.sourceSection ?? ""} ${claimRecord.evidence.map((e) => `${e.sectionHeading ?? ""} ${e.evidence.verbatimQuote}`).join(" ")}`,
         );
         const sharedCoreTopics = claimCoreTopics.filter((tok) => changeCoreTopics.has(tok));
+        const hasGroundedRefundTopic = claimCoreTopics.includes("refund");
+
+        const candEntityIds =
+          graph.entityIdsByClaimId.get(claimRecord.claim.id) ?? new Set<string>();
+        const sharedEntityIds = [...candEntityIds].filter((id) => {
+          if (!changedEntityIds.has(id)) return false;
+          const ent = graph.entityById.get(id);
+          if (ent?.canonicalName === "Refund Processing" && !hasGroundedRefundTopic) {
+            return false;
+          }
+          return true;
+        });
 
         const contradictionPairKeyA = change.newClaimId
           ? change.newClaimId < claimRecord.claim.id
@@ -581,7 +662,13 @@ export function analyzeOrganizationalImpact(input: {
         let reason: string;
         let recommendedAction: string;
 
-        if (
+        if (claimContext.kind === "ambiguous_context") {
+          impactClassification = "potentially_affected";
+          relationshipType = "uncertain";
+          relationshipExplanation = `Uncertain historical vs active context: ${claimContext.reason}`;
+          reason = `Document "${candidateDoc.document.filename}" contains phrasing that mixes historical and active rule language for ${change.affectedConcept}; confirm whether this obligation remains active.`;
+          recommendedAction = `Verify in "${candidateDoc.document.filename}" whether this statement reflects a historical baseline or an active rule requiring update.`;
+        } else if (
           !candHasExplicitException &&
           (!exceptionMismatch || isDurationRuleChange) &&
           change.changeType === "modified" &&
@@ -676,13 +763,15 @@ export function analyzeOrganizationalImpact(input: {
         for (const eid of graph.processEntityIdsByClaimId.get(claimRecord.claim.id) ?? []) {
           const ent = graph.entityById.get(eid);
           if (ent) {
+            if (ent.canonicalName === "Refund Processing" && !hasGroundedRefundTopic) {
+              continue;
+            }
             processSet.add(ent.canonicalName);
             matchedEntityIdSet.add(ent.id);
           }
         }
 
         const groundedEntities = extractGroundedTeamsAndProcesses([
-          candidateDoc.document.filename,
           claimRecord.claim.subject,
           claimRecord.claim.claimStatement,
           ...claimRecord.evidence.map(
@@ -691,6 +780,17 @@ export function analyzeOrganizationalImpact(input: {
         ]);
         for (const t of groundedEntities.teams) teamSet.add(t);
         for (const p of groundedEntities.processes) processSet.add(p);
+
+        if (
+          isOperationalSopDoc &&
+          teamSet.size === 0 &&
+          (impactClassification === "confirmed_outdated" ||
+            impactClassification === "potentially_affected")
+        ) {
+          for (const t of sopDocGroundedTeams) {
+            teamSet.add(t);
+          }
+        }
 
         const evidenceSideCount =
           (change.previousEvidence.length > 0 ? 1 : 0) +
