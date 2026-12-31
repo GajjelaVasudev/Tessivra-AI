@@ -152,9 +152,39 @@ export interface KnowledgeExtractor {
   }): Promise<KnowledgeExtractionBatchResult>;
 }
 
+export const EXTRACTION_PROMPT_VERSION = "2026-12-19.v2";
+
 const DEFAULT_BATCH_TARGET_INPUT_TOKENS = 1350;
 const MAX_UNITS_PER_BATCH = 2;
 const MAX_TRANSIENT_BATCH_RETRIES = 2;
+const MAX_TRANSIENT_RETRY_DELAY_MS = 10_000;
+
+/**
+ * Neutralizes closing/opening untrusted-context delimiter tags embedded inside document text
+ * so adversarial content cannot break out of <UNTRUSTED_DOCUMENT_SECTION> or
+ * <UNTRUSTED_PARENT_CONTEXT> boundaries.
+ */
+export function sanitizeUntrustedPromptContent(text: string): string {
+  return text.replace(
+    /<\s*(\/?)\s*(UNTRUSTED_DOCUMENT_SECTION|UNTRUSTED_PARENT_CONTEXT)\b/gi,
+    "<\\$1$2",
+  );
+}
+
+/**
+ * Computes bounded exponential backoff with jitter for retryable transient provider failures.
+ */
+export function computeRetryBackoffMs(
+  baseDelayMs: number,
+  attempt: number,
+  maxDelayMs = MAX_TRANSIENT_RETRY_DELAY_MS,
+  randomFn: () => number = Math.random,
+): number {
+  if (baseDelayMs <= 0) return 0;
+  const exp = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, Math.max(0, attempt)));
+  const jitterFactor = 0.75 + randomFn() * 0.5;
+  return Math.min(maxDelayMs, Math.round(exp * jitterFactor));
+}
 
 const SYSTEM_INSTRUCTION = [
   "You are Tessivra AI's document-aware organizational and regulatory knowledge extractor.",
@@ -293,11 +323,12 @@ export function buildExtractionPrompt(
   const safeFilename = filename.replace(/[<>]/g, "");
   const renderedSections = sections
     .map((section) => {
-      const pathText = section.sectionPath.join(" > ");
+      const pathText = section.sectionPath.join(" > ").replace(/[<>"]/g, "'");
+      const safeHeading = section.heading.replace(/[<>"]/g, "'");
       const pageAttr = section.pageNo !== null ? ` pageNo="${String(section.pageNo)}"` : "";
       return [
-        `<UNTRUSTED_DOCUMENT_SECTION sectionId="${section.id}" heading="${section.heading.replace(/"/g, "'")}" path="${pathText.replace(/"/g, "'")}"${pageAttr}>`,
-        section.content,
+        `<UNTRUSTED_DOCUMENT_SECTION sectionId="${section.id}" heading="${safeHeading}" path="${pathText}"${pageAttr}>`,
+        sanitizeUntrustedPromptContent(section.content),
         "</UNTRUSTED_DOCUMENT_SECTION>",
       ].join("\n");
     })
@@ -315,7 +346,7 @@ export function buildExtractionPrompt(
     options?.parentContext && options.parentContext.trim().length > 0
       ? [
           '<UNTRUSTED_PARENT_CONTEXT readonly="true" groundEvidenceStrictlyInChildSection="true">',
-          options.parentContext.trim(),
+          sanitizeUntrustedPromptContent(options.parentContext.trim()),
           "</UNTRUSTED_PARENT_CONTEXT>",
         ].join("\n")
       : null;
@@ -1160,10 +1191,9 @@ export class GeminiKnowledgeExtractor implements KnowledgeExtractor {
           lastError = classified;
 
           if (classified.retryable && attempt < MAX_TRANSIENT_BATCH_RETRIES) {
-            if (this.batchRetryDelayMs > 0) {
-              await new Promise((resolve) =>
-                setTimeout(resolve, this.batchRetryDelayMs * (attempt + 1)),
-              );
+            const delayMs = computeRetryBackoffMs(this.batchRetryDelayMs, attempt);
+            if (delayMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, delayMs));
             }
             continue;
           }
@@ -1376,7 +1406,7 @@ function sanitizeProviderMessage(raw: string): string {
   return cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned;
 }
 
-function classifyGeminiFailure(err: unknown, timeoutMs: number): AiExtractionError {
+export function classifyGeminiFailure(err: unknown, timeoutMs: number): AiExtractionError {
   if (err instanceof AiExtractionError) {
     return err;
   }
