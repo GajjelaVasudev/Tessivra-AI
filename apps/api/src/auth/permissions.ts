@@ -8,6 +8,9 @@ export const tessivraStatements = {
   change: ["read", "analyze", "review"],
   knowledge: ["read", "write", "review"],
   integration: ["read", "manage", "sync"],
+  skill: ["run"],
+  proposal: ["read", "approve", "reject", "apply"],
+  execution: ["read", "run"],
 } as const;
 
 export const tessivraAc = createAccessControl(tessivraStatements);
@@ -19,6 +22,9 @@ export const ownerRole = tessivraAc.newRole({
   change: ["read", "analyze", "review"],
   knowledge: ["read", "write", "review"],
   integration: ["read", "manage", "sync"],
+  skill: ["run"],
+  proposal: ["read", "approve", "reject", "apply"],
+  execution: ["read", "run"],
 });
 
 export const adminRole = tessivraAc.newRole({
@@ -28,6 +34,9 @@ export const adminRole = tessivraAc.newRole({
   change: ["read", "analyze", "review"],
   knowledge: ["read", "write", "review"],
   integration: ["read", "manage", "sync"],
+  skill: ["run"],
+  proposal: ["read", "approve", "reject", "apply"],
+  execution: ["read", "run"],
 });
 
 export const reviewerRole = tessivraAc.newRole({
@@ -36,6 +45,9 @@ export const reviewerRole = tessivraAc.newRole({
   change: ["read", "analyze", "review"],
   knowledge: ["read", "write", "review"],
   integration: ["read"],
+  skill: ["run"],
+  proposal: ["read", "approve", "reject", "apply"],
+  execution: ["read", "run"],
 });
 
 export const memberRole = tessivraAc.newRole({
@@ -44,6 +56,9 @@ export const memberRole = tessivraAc.newRole({
   change: ["read", "analyze"],
   knowledge: ["read", "write"],
   integration: ["read"],
+  skill: ["run"],
+  proposal: ["read"],
+  execution: ["read"],
 });
 
 export const viewerRole = tessivraAc.newRole({
@@ -52,6 +67,8 @@ export const viewerRole = tessivraAc.newRole({
   change: ["read"],
   knowledge: ["read"],
   integration: ["read"],
+  proposal: ["read"],
+  execution: ["read"],
 });
 
 export const tessivraRoles = {

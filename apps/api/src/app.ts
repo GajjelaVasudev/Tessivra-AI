@@ -23,12 +23,18 @@ import {
 import { createHealthRouter } from "./routes/health.js";
 import { createGoogleDriveWebhookRouter, createIntegrationsRouter } from "./routes/integrations.js";
 import { createKnowledgeRouter } from "./routes/knowledge.js";
+import { createOrgIntelligenceRouter } from "./routes/org-intelligence.js";
+import { createExecutionsRouter } from "./routes/executions.js";
+import { createRemediationRouter } from "./routes/remediation.js";
 import type { ChangeAnalysisService } from "./services/change-service.js";
 import type { DocumentService } from "./services/document-service.js";
+import type { ExecutionService } from "./execution/execution-service.js";
 import type { ExtractionService } from "./services/extraction-service.js";
 import type { GitHubIntegrationService } from "./services/github-integration-service.js";
 import type { IntegrationService } from "./services/integration-service.js";
 import type { KnowledgeService } from "./services/knowledge-service.js";
+import type { OrgIntelligenceService } from "./services/org-intelligence-service.js";
+import type { RemediationService } from "./services/remediation-service.js";
 
 export const APP_VERSION = "0.1.0";
 
@@ -43,6 +49,9 @@ export interface CreateAppDependencies {
   extractionService?: ExtractionService;
   changeService?: ChangeAnalysisService;
   knowledgeService?: KnowledgeService;
+  orgIntelligenceService?: OrgIntelligenceService;
+  remediationService?: RemediationService;
+  executionService?: ExecutionService;
   integrationService?: IntegrationService;
   githubIntegrationService?: GitHubIntegrationService;
 }
@@ -58,6 +67,9 @@ export function createApp({
   extractionService,
   changeService,
   knowledgeService,
+  orgIntelligenceService,
+  remediationService,
+  executionService,
   integrationService,
   githubIntegrationService,
 }: CreateAppDependencies): Express {
@@ -117,6 +129,7 @@ export function createApp({
 
   const authGate = requireAuth(authResolver);
 
+
   if (documentService) {
     app.use(
       "/api/documents",
@@ -174,6 +187,39 @@ export function createApp({
       authGate,
       createKnowledgeRouter({
         knowledgeService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
+  }
+
+  if (orgIntelligenceService) {
+    app.use(
+      "/api/org-intelligence",
+      authGate,
+      createOrgIntelligenceRouter({
+        orgIntelligenceService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
+  }
+
+  if (remediationService) {
+    app.use(
+      "/api/remediation",
+      authGate,
+      createRemediationRouter({
+        remediationService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
+  }
+
+  if (executionService) {
+    app.use(
+      "/api/executions",
+      authGate,
+      createExecutionsRouter({
+        executionService,
         ...(tenantRunner ? { tenantRunner } : {}),
       }),
     );

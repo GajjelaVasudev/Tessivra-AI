@@ -9,6 +9,7 @@ import type {
   ImpactRelationshipType,
   ImpactSeverityLevel,
   KnowledgeEntityRow,
+  KnowledgeRelationType,
   KnowledgeRelationshipRow,
 } from "../db/schema.js";
 import {
@@ -16,6 +17,10 @@ import {
   isExceptionClaim,
   setsHaveNonEmptyDisjointValues,
 } from "../knowledge/contradiction-detector.js";
+import {
+  traverseOrganizationalDependencies,
+  type DependencyPathResult,
+} from "../knowledge/dependency-engine.js";
 import { doEffectiveWindowsOverlap } from "../knowledge/temporal.js";
 import type { DetectedClaimChange } from "./change-detector.js";
 import {
@@ -461,6 +466,43 @@ function computeIndependentSeverity(input: {
   };
 }
 
+/**
+ * Supported relationship types for bounded multi-hop impact propagation.
+ * Excludes contradiction, supersession, document-membership, evidence, and person-member edges
+ * so indirect propagation follows meaningful organizational dependencies only.
+ */
+const SUPPORTED_IMPACT_DEPENDENCY_RELATION_TYPES: KnowledgeRelationType[] = [
+  "governs",
+  "applies_to",
+  "owned_by",
+  "enforced_by",
+  "affects_process",
+  "affects_team",
+  "owns",
+  "contains_workflow",
+  "uses_system",
+  "describes_process",
+  "supports_claim",
+  "depends_on",
+  "has_department",
+  "has_team",
+  "has_role",
+];
+
+function isBetterDependencyPath(
+  candidate: DependencyPathResult,
+  existing: DependencyPathResult | undefined,
+): boolean {
+  if (!existing) return true;
+  if (candidate.allVerified !== existing.allVerified) {
+    return candidate.allVerified;
+  }
+  if (candidate.depth !== existing.depth) {
+    return candidate.depth < existing.depth;
+  }
+  return candidate.propagatedConfidence > existing.propagatedConfidence;
+}
+
 export function analyzeOrganizationalImpact(input: {
   changes: DetectedClaimChange[];
   candidateDocuments: CandidateDocumentClaims[];
@@ -468,6 +510,7 @@ export function analyzeOrganizationalImpact(input: {
   newClaims?: ClaimDetailRecord[];
   knowledgeGraph?: ImpactKnowledgeGraphContext;
   analysisGeneration?: number;
+  organizationId?: string;
 }): DetectedImpactFinding[] {
   const findings: DetectedImpactFinding[] = [];
   const seenFingerprints = new Set<string>();
@@ -509,6 +552,35 @@ export function analyzeOrganizationalImpact(input: {
 
     if (changeCoreTopics.size === 0 && changedEntityIds.size === 0) {
       continue;
+    }
+
+    // Bounded, cycle-safe, tenant-scoped organizational dependency traversal from changed entities
+    const transitivePathsByTargetEntityId = new Map<string, DependencyPathResult>();
+    const orgId =
+      input.organizationId ??
+      input.candidateDocuments[0]?.document.organizationId ??
+      input.knowledgeGraph?.entities[0]?.organizationId;
+    if (input.knowledgeGraph && orgId && changedEntityIds.size > 0) {
+      for (const rootEntityId of changedEntityIds) {
+        const traversal = traverseOrganizationalDependencies({
+          organizationId: orgId,
+          rootEntityId,
+          entities: input.knowledgeGraph.entities,
+          relationships: input.knowledgeGraph.relationships,
+          direction: "downstream",
+          maxDepth: 3,
+          maxPaths: 50,
+          relationTypes: SUPPORTED_IMPACT_DEPENDENCY_RELATION_TYPES,
+          includeUnverified: true,
+        });
+        for (const depPath of traversal.paths) {
+          if (changedEntityIds.has(depPath.targetEntityId)) continue;
+          const existing = transitivePathsByTargetEntityId.get(depPath.targetEntityId);
+          if (isBetterDependencyPath(depPath, existing)) {
+            transitivePathsByTargetEntityId.set(depPath.targetEntityId, depPath);
+          }
+        }
+      }
     }
 
     for (const candidateDoc of input.candidateDocuments) {
@@ -626,13 +698,29 @@ export function analyzeOrganizationalImpact(input: {
         );
 
         // Require grounded core topic overlap OR explicit knowledge-graph claim/entity bridge
+        let bestTransitivePath: DependencyPathResult | undefined;
+        for (const eid of candEntityIds) {
+          if (changedEntityIds.has(eid)) continue;
+          const candidatePath = transitivePathsByTargetEntityId.get(eid);
+          if (candidatePath && isBetterDependencyPath(candidatePath, bestTransitivePath)) {
+            bestTransitivePath = candidatePath;
+          }
+        }
+
         if (
           sharedCoreTopics.length === 0 &&
           sharedEntityIds.length === 0 &&
-          !hasContradictionEdge
+          !hasContradictionEdge &&
+          !bestTransitivePath
         ) {
           continue;
         }
+
+        const isTransitiveOnlyMatch =
+          sharedCoreTopics.length === 0 &&
+          sharedEntityIds.length === 0 &&
+          !hasContradictionEdge &&
+          Boolean(bestTransitivePath);
 
         const candIsException = isExceptionClaim(claimRecord);
         const candHasExplicitException =
@@ -669,6 +757,7 @@ export function analyzeOrganizationalImpact(input: {
           reason = `Document "${candidateDoc.document.filename}" contains phrasing that mixes historical and active rule language for ${change.affectedConcept}; confirm whether this obligation remains active.`;
           recommendedAction = `Verify in "${candidateDoc.document.filename}" whether this statement reflects a historical baseline or an active rule requiring update.`;
         } else if (
+          !isTransitiveOnlyMatch &&
           !candHasExplicitException &&
           (!exceptionMismatch || isDurationRuleChange) &&
           change.changeType === "modified" &&
@@ -692,6 +781,7 @@ export function analyzeOrganizationalImpact(input: {
           reason = `Document "${candidateDoc.document.filename}" references ${change.affectedConcept} and already reflects "${change.newValue ?? "the updated value"}".`;
           recommendedAction = "No document update needed; already aligned with updated policy.";
         } else if (
+          !isTransitiveOnlyMatch &&
           !exceptionMismatch &&
           change.changeType === "removed" &&
           referencesPreviousValue
@@ -708,11 +798,12 @@ export function analyzeOrganizationalImpact(input: {
           reason = `Active conflict detected against "${candidateDoc.document.filename}" regarding ${change.affectedConcept}.`;
           recommendedAction = `Reconcile conflicting obligation in "${candidateDoc.document.filename}" with "${change.newValue ?? change.affectedConcept}".`;
         } else if (
-          hasPolicyDependencyRef ||
-          hasExceptionReviewCue ||
-          candHasExplicitException ||
-          (claimSig.durations.length > 0 &&
-            extractDurationSignals(change.newValue ?? "").length > 0)
+          !isTransitiveOnlyMatch &&
+          (hasPolicyDependencyRef ||
+            hasExceptionReviewCue ||
+            candHasExplicitException ||
+            (claimSig.durations.length > 0 &&
+              extractDurationSignals(change.newValue ?? "").length > 0))
         ) {
           impactClassification = "potentially_affected";
           relationshipType =
@@ -726,12 +817,23 @@ export function analyzeOrganizationalImpact(input: {
               : `Uncertain link: "${candidateDoc.document.filename}" mentions [${sharedCoreTopics.join(", ")}] with a different timeframe ("${claimSig.durations[0]?.formattedValue ?? claimRecord.claim.objectValue}").`;
           reason = `Document "${candidateDoc.document.filename}" references ${sharedCoreTopics.join(", ") || change.affectedConcept} (${claimSig.durations[0]?.formattedValue ?? claimRecord.claim.objectValue}) that should be verified against the updated ${change.affectedConcept}.`;
           recommendedAction = `Review section in "${candidateDoc.document.filename}" to verify whether this obligation depends on ${change.affectedConcept}.`;
+        } else if (isTransitiveOnlyMatch && bestTransitivePath) {
+          // Never convert an indirect or unverified dependency path into a confirmed_outdated impact
+          impactClassification = "potentially_affected";
+          relationshipType = bestTransitivePath.allVerified ? "indirect" : "uncertain";
+          relationshipExplanation = `${bestTransitivePath.allVerified ? "Verified" : "Unverified"} organizational dependency path (depth ${String(bestTransitivePath.depth)}, conf ${(bestTransitivePath.propagatedConfidence * 100).toFixed(0)}%): ${bestTransitivePath.explanation}`;
+          reason = `Document "${candidateDoc.document.filename}" is linked to ${change.affectedConcept} via an organizational dependency path reaching "${bestTransitivePath.targetEntityName}"${bestTransitivePath.allVerified ? "" : " (contains unverified relationship(s) requiring human review)"}.`;
+          recommendedAction = `Review "${candidateDoc.document.filename}" to confirm whether the change to ${change.affectedConcept} propagates through "${bestTransitivePath.targetEntityName}".`;
         } else {
           impactClassification = "related_unaffected";
           relationshipType = "indirect";
           relationshipExplanation = `Related procedural/topic overlap across [${sharedCoreTopics.join(", ") || change.affectedConcept}] without referencing the superseded rule value or an explicit policy dependency.`;
           reason = `Document "${candidateDoc.document.filename}" shares general domain context (${sharedCoreTopics.join(", ") || "linked entities"}) with ${change.affectedConcept} without requiring an immediate rule change.`;
           recommendedAction = `No immediate rule change required; verify only if "${candidateDoc.document.filename}" workflow steps are affected.`;
+        }
+
+        if (bestTransitivePath && !isTransitiveOnlyMatch) {
+          relationshipExplanation = `${relationshipExplanation} Organizational dependency path (depth ${String(bestTransitivePath.depth)}${bestTransitivePath.allVerified ? "" : ", unverified"}): ${bestTransitivePath.explanation}`;
         }
 
         if (candIsProposedPr && impactClassification === "confirmed_outdated") {
@@ -752,6 +854,20 @@ export function analyzeOrganizationalImpact(input: {
         const teamSet = new Set<string>();
         const processSet = new Set<string>();
         const matchedEntityIdSet = new Set<string>(sharedEntityIds);
+        if (bestTransitivePath) {
+          matchedEntityIdSet.add(bestTransitivePath.targetEntityId);
+          for (const hop of bestTransitivePath.hops) {
+            matchedEntityIdSet.add(hop.fromEntityId);
+            matchedEntityIdSet.add(hop.toEntityId);
+            if (hop.verified) {
+              if (hop.toEntityType === "team" || hop.toEntityType === "department") {
+                teamSet.add(hop.toEntityName);
+              } else if (hop.toEntityType === "process" || hop.toEntityType === "workflow") {
+                processSet.add(hop.toEntityName);
+              }
+            }
+          }
+        }
 
         for (const eid of graph.teamEntityIdsByClaimId.get(claimRecord.claim.id) ?? []) {
           const ent = graph.entityById.get(eid);

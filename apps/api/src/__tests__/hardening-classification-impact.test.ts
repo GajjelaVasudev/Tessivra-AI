@@ -1001,6 +1001,11 @@ describe("Final Hardening Sprint — Extraction, Comparison, Classification & Pr
       normalizedName: "refund processing",
       description: null,
       sourceDocumentId: null,
+      sourceReferences: [],
+      confidence: null,
+      verificationStatus: "candidate",
+      validFrom: null,
+      validUntil: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };

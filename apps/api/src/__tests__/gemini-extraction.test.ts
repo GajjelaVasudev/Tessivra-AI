@@ -266,6 +266,7 @@ class InMemoryExtractionRepo implements ExtractionRepository {
         documentId: input.documentId,
         extractionRunId: run.id,
         changeAnalysisId: null,
+        remediationProposalId: null,
         ...rec,
         createdAt: now,
       });
@@ -375,6 +376,7 @@ class InMemoryExtractionRepo implements ExtractionRepository {
         documentId: input.documentId,
         extractionRunId: input.runId,
         changeAnalysisId: null,
+        remediationProposalId: null,
         ...rec,
         createdAt: new Date(),
       });
@@ -407,6 +409,7 @@ class InMemoryExtractionRepo implements ExtractionRepository {
         documentId: input.documentId,
         extractionRunId: input.runId,
         changeAnalysisId: null,
+        remediationProposalId: null,
         ...rec,
         createdAt: new Date(),
       });

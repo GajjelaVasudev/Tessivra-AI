@@ -99,6 +99,34 @@
       "when": 1797240000000,
       "tag": "0013_add_markdown_mime_type",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0014_phase8_org_intelligence",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797700000000,
+      "tag": "0015_phase10_remediation_proposals",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797800000000,
+      "tag": "0016_phase10_append_only_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798600000000,
+      "tag": "0017_phase11_governed_execution",
+      "breakpoints": true
     }
   ]
 }

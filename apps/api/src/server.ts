@@ -11,6 +11,17 @@ import { DrizzleDocumentRepository } from "./db/document-repository.js";
 import { DrizzleExtractionRepository } from "./db/extraction-repository.js";
 import { DrizzleIntegrationRepository } from "./db/integration-repository.js";
 import { DrizzleKnowledgeRepository } from "./db/knowledge-repository.js";
+import { DrizzleOrgIntelligenceRepository } from "./db/org-intelligence-repository.js";
+import { DrizzleExecutionRepository } from "./execution/execution-repository.js";
+import {
+  EXECUTION_QUEUE_NAME,
+  ExecutionService,
+  PgBossExecutionQueue,
+} from "./execution/execution-service.js";
+import { HttpGitHubExecutionClient } from "./execution/github-execution-client.js";
+import { GitHubExecutionWorker } from "./execution/github-execution-worker.js";
+import type { ExecutionJobPayload } from "./execution/execution-types.js";
+import { DrizzleRemediationRepository } from "./db/remediation-repository.js";
 import { documents, integrationCheckpoints, integrationConnections } from "./db/schema.js";
 import {
   createTenantAwareDatabaseProxy,
@@ -38,7 +49,14 @@ import { DocumentExtractionWorker } from "./jobs/extract-worker.js";
 import { PgBossIntegrationQueue } from "./jobs/integration-queue.js";
 import { IntegrationWorker } from "./jobs/integration-worker.js";
 import { PgBossParseQueue } from "./jobs/parse-queue.js";
+import {
+  PgBossRemediationQueue,
+  REMEDIATION_QUEUE_NAME,
+  type RemediationJobPayload,
+} from "./jobs/remediation-queue.js";
+import { RemediationWorker } from "./jobs/remediation-worker.js";
 import { DocumentParseWorker } from "./jobs/parse-worker.js";
+import { RemediationProposalGenerator } from "./remediation/proposal-generator.js";
 import { KnowledgeEmbeddingService } from "./knowledge/embedding-service.js";
 import { createBetterAuthResolver, createDatabaseTenantRunner } from "./middleware/auth.js";
 import { HttpDoclingClient } from "./parsing/docling-client.js";
@@ -48,6 +66,8 @@ import { ExtractionService } from "./services/extraction-service.js";
 import { GitHubIntegrationService } from "./services/github-integration-service.js";
 import { IntegrationService } from "./services/integration-service.js";
 import { KnowledgeService } from "./services/knowledge-service.js";
+import { OrgIntelligenceService } from "./services/org-intelligence-service.js";
+import { RemediationService } from "./services/remediation-service.js";
 import { LocalFilesystemStorage } from "./storage/local-storage.js";
 
 async function bootstrap(): Promise<void> {
@@ -102,6 +122,8 @@ async function bootstrap(): Promise<void> {
     repository: knowledgeRepository,
     embeddingService,
   });
+  const orgIntelligenceRepository = new DrizzleOrgIntelligenceRepository(db);
+  const orgIntelligenceService = new OrgIntelligenceService(orgIntelligenceRepository);
   const storage = new LocalFilesystemStorage(env.RESOLVED_UPLOAD_STORAGE_DIR);
 
   const boss = new PgBoss(env.DATABASE_URL);
@@ -119,6 +141,33 @@ async function bootstrap(): Promise<void> {
 
   const changeQueue = new PgBossChangeAnalysisQueue(boss);
   await changeQueue.ensureQueue();
+
+  const remediationQueue = new PgBossRemediationQueue(boss);
+  await remediationQueue.ensureQueue();
+  const remediationRepository = new DrizzleRemediationRepository(db);
+  const remediationGenerator = new RemediationProposalGenerator({
+    mode: env.GEMINI_MODE,
+    apiKey: env.GEMINI_API_KEY,
+    modelName: env.GEMINI_MODEL,
+    timeoutMs: env.GEMINI_TIMEOUT_MS,
+  });
+  const remediationService = new RemediationService({
+    repository: remediationRepository,
+    queue: remediationQueue,
+    modelName: env.GEMINI_MODEL,
+    aiMode: env.GEMINI_MODE,
+    allowSelfApproval: false,
+  });
+  const remediationWorker = new RemediationWorker({
+    repository: remediationRepository,
+    generator: remediationGenerator,
+    runInOrgScope: (orgId, fn) => runWithTenantScope(rawAppDb, orgId, fn),
+  });
+  await boss.work<RemediationJobPayload>(REMEDIATION_QUEUE_NAME, async (jobs) => {
+    for (const job of jobs) {
+      await remediationWorker.processJob(job.data);
+    }
+  });
 
   const integrationQueue = new PgBossIntegrationQueue(boss);
   await integrationQueue.ensureQueue();
@@ -278,6 +327,30 @@ async function bootstrap(): Promise<void> {
     auth: githubAuthService,
     apiBaseUrl: env.GITHUB_API_BASE_URL,
   });
+
+  const executionQueue = new PgBossExecutionQueue(boss);
+  await executionQueue.ensureQueue();
+  const executionRepository = new DrizzleExecutionRepository(db);
+  const githubExecutionClient = new HttpGitHubExecutionClient({
+    auth: githubAuthService,
+    apiBaseUrl: env.GITHUB_API_BASE_URL,
+  });
+  const executionService = new ExecutionService({
+    db,
+    repository: executionRepository,
+    githubClient: githubExecutionClient,
+    queue: executionQueue,
+  });
+  const executionWorker = new GitHubExecutionWorker({
+    repository: executionRepository,
+    githubClient: githubExecutionClient,
+    runInOrgScope: (orgId, fn) => runWithTenantScope(rawAppDb, orgId, fn),
+  });
+  await boss.work<ExecutionJobPayload>(EXECUTION_QUEUE_NAME, async (jobs) => {
+    for (const job of jobs) {
+      await executionWorker.processJob(job.data);
+    }
+  });
   const githubConnector = new GitHubConnector({
     auth: githubAuthService,
     client: githubApiClient,
@@ -434,6 +507,9 @@ async function bootstrap(): Promise<void> {
     extractionService,
     changeService,
     knowledgeService,
+    orgIntelligenceService,
+    remediationService,
+    executionService,
     integrationService,
     githubIntegrationService,
   });
