@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tessivra AI — Brand Mark &amp; Variants</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 960px;
+      background: #190B2E;
+      font-family: "Manrope", -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #F0E8FF;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .board {
+      width: 960px;
+      padding: 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      background: #190B2E;
+    }
+
+    .board-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 18px;
+      border-bottom: 1px solid #4A1D78;
+    }
+
+    .board-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #F0E8FF;
+    }
+
+    .board-title span {
+      color: #8B4AE3;
+    }
+
+    .palette-strip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .palette-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px 5px 6px;
+      border-radius: 999px;
+      border: 1px solid #4A1D78;
+      font-size: 11px;
+      font-weight: 600;
+      color: #C2A4F4;
+      background: #190B2E;
+    }
+
+    .palette-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1px solid rgba(240, 232, 255, 0.2);
+    }
+
+    .grid-top {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 20px;
+    }
+
+    .grid-bottom {
+      display: grid;
+      grid-template-columns: 320px 1fr 1fr;
+      gap: 20px;
+    }
+
+    .tile {
+      border-radius: 20px;
+      border: 1px solid #4A1D78;
+      padding: 22px 24px 26px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 240px;
+    }
+
+    .tile--dark {
+      background: #190B2E;
+    }
+
+    .tile--deep-purple {
+      background: #4A1D78;
+    }
+
+    .tile--black {
+      background: #000000;
+      border-color: #2A2A2A;
+    }
+
+    .tile--white {
+      background: #FFFFFF;
+      border-color: #E2D9F3;
+      color: #000000;
+    }
+
+    .tile-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tile-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #C2A4F4;
+    }
+
+    .tile--white .tile-label {
+      color: #4A1D78;
+    }
+
+    .tile--black .tile-label {
+      color: #A1A1AA;
+    }
+
+    .tile-meta {
+      font-size: 11px;
+      font-weight: 600;
+      color: #8B4AE3;
+    }
+
+    .tile--white .tile-meta {
+      color: #52525B;
+    }
+
+    .tile--black .tile-meta {
+      color: #A1A1AA;
+    }
+
+    .tile-stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 0 8px;
+    }
+
+    /* Horizontal Lockup */
+    .lockup {
+      display: inline-flex;
+      align-items: center;
+      gap: 20px;
+    }
+
+    .lockup-divider {
+      width: 1.5px;
+      height: 44px;
+      background: #4A1D78;
+      border-radius: 1px;
+      flex-shrink: 0;
+    }
+
+    .wordmark {
+      font-family: "Manrope", sans-serif;
+      font-size: 40px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1;
+      white-space: nowrap;
+    }
+
+    .wordmark .brand-main {
+      color: #FFFFFF;
+    }
+
+    .wordmark .brand-ai {
+      color: #8B4AE3;
+    }
+
+    .lockup--compact {
+      gap: 12px;
+    }
+
+    .lockup--compact .lockup-divider {
+      width: 1px;
+      height: 26px;
+    }
+
+    .lockup--compact .wordmark {
+      font-size: 25px;
+    }
+
+    .lockup--mono-white .lockup-divider {
+      background: rgba(255, 255, 255, 0.28);
+    }
+
+    .lockup--mono-white .wordmark .brand-main,
+    .lockup--mono-white .wordmark .brand-ai {
+      color: #FFFFFF;
+    }
+
+    .lockup--mono-black .lockup-divider {
+      background: rgba(0, 0, 0, 0.22);
+    }
+
+    .lockup--mono-black .wordmark .brand-main,
+    .lockup--mono-black .wordmark .brand-ai {
+      color: #000000;
+    }
+
+    /* Compact App Icon */
+    .app-icons-row {
+      display: flex;
+      align-items: flex-end;
+      gap: 20px;
+    }
+
+    .icon-sample {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .app-squircle {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #190B2E;
+      border: 1.5px solid #4A1D78;
+    }
+
+    .app-squircle--lg {
+      width: 88px;
+      height: 88px;
+      border-radius: 22px;
+    }
+
+    .app-squircle--md {
+      width: 56px;
+      height: 56px;
+      border-radius: 14px;
+    }
+
+    .app-squircle--sm {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+    }
+
+    .app-squircle--light {
+      background: #F0E8FF;
+      border-color: #C2A4F4;
+    }
+
+    .icon-size-tag {
+      font-size: 11px;
+      font-weight: 600;
+      color: #C2A4F4;
+    }
+
+    .mono-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+    }
+  </style>
+</head>
+<body>
+  <!-- Reusable flat, symmetrical 4-fold interlocking diamond/ribbon symbol -->
+  <svg width="0" height="0" style="position:absolute;" aria-hidden="true">
+    <defs>
+      <!-- Primary symbol: balanced 4-fold symmetry, uniform ribbon thickness, crisp negative-space star -->
+      <g id="tessivra-symbol">
+        <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" />
+        <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(90 100 100)" />
+        <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(180 100 100)" />
+        <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(270 100 100)" />
+      </g>
+      <!-- Small-size (32px) optimized symbol: wider seam channels & open inner star for small-scale legibility -->
+      <g id="tessivra-symbol-sm">
+        <path d="M 96 52 Q 86 39, 72 27 C 88 11, 112 11, 128 27 L 164 63 Q 152 76, 137 89 Q 112 81, 96 52 Z" />
+        <path d="M 96 52 Q 86 39, 72 27 C 88 11, 112 11, 128 27 L 164 63 Q 152 76, 137 89 Q 112 81, 96 52 Z" transform="rotate(90 100 100)" />
+        <path d="M 96 52 Q 86 39, 72 27 C 88 11, 112 11, 128 27 L 164 63 Q 152 76, 137 89 Q 112 81, 96 52 Z" transform="rotate(180 100 100)" />
+        <path d="M 96 52 Q 86 39, 72 27 C 88 11, 112 11, 128 27 L 164 63 Q 152 76, 137 89 Q 112 81, 96 52 Z" transform="rotate(270 100 100)" />
+      </g>
+    </defs>
+  </svg>
+
+  <div class="board">
+    <header class="board-header">
+      <div class="board-title">Tessivra <span>AI</span> — Brand Mark System</div>
+      <div class="palette-strip" aria-label="Attached Color Palette">
+        <span class="palette-chip"><span class="palette-dot" style="background:#190B2E"></span>#190B2E</span>
+        <span class="palette-chip"><span class="palette-dot" style="background:#4A1D78"></span>#4A1D78</span>
+        <span class="palette-chip"><span class="palette-dot" style="background:#8B4AE3"></span>#8B4AE3</span>
+        <span class="palette-chip"><span class="palette-dot" style="background:#C2A4F4"></span>#C2A4F4</span>
+        <span class="palette-chip"><span class="palette-dot" style="background:#F0E8FF"></span>#F0E8FF</span>
+      </div>
+    </header>
+
+    <div class="grid-top">
+      <!-- 1. Standalone Symbol -->
+      <section class="tile tile--dark" aria-label="Standalone Symbol">
+        <div class="tile-header">
+          <span class="tile-label">Standalone Symbol</span>
+          <span class="tile-meta">Flat #8B4AE3</span>
+        </div>
+        <div class="tile-stage">
+          <svg width="136" height="136" viewBox="0 0 200 200" fill="#8B4AE3" role="img" aria-label="Tessivra AI Symbol">
+            <use href="#tessivra-symbol" />
+          </svg>
+        </div>
+      </section>
+
+      <!-- 2. Horizontal Logo Lockup -->
+      <section class="tile tile--dark" aria-label="Horizontal Logo Lockup">
+        <div class="tile-header">
+          <span class="tile-label">Horizontal Lockup</span>
+          <span class="tile-meta">Manrope Bold · Dark</span>
+        </div>
+        <div class="tile-stage">
+          <div class="lockup">
+            <svg width="68" height="68" viewBox="0 0 200 200" fill="#8B4AE3" aria-hidden="true">
+              <use href="#tessivra-symbol" />
+            </svg>
+            <span class="lockup-divider" aria-hidden="true"></span>
+            <div class="wordmark">
+              <span class="brand-main">Tessivra </span><span class="brand-ai">AI</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid-bottom">
+      <!-- 3. Compact Application Icon -->
+      <section class="tile tile--dark" aria-label="Compact Application Icon">
+        <div class="tile-header">
+          <span class="tile-label">App Icon</span>
+          <span class="tile-meta">88px · 56px · 32px</span>
+        </div>
+        <div class="tile-stage">
+          <div class="app-icons-row">
+            <div class="icon-sample">
+              <div class="app-squircle app-squircle--lg">
+                <svg width="56" height="56" viewBox="0 0 200 200" fill="#8B4AE3" aria-hidden="true">
+                  <use href="#tessivra-symbol" />
+                </svg>
+              </div>
+              <span class="icon-size-tag">88px</span>
+            </div>
+            <div class="icon-sample">
+              <div class="app-squircle app-squircle--md">
+                <svg width="36" height="36" viewBox="0 0 200 200" fill="#8B4AE3" aria-hidden="true">
+                  <use href="#tessivra-symbol" />
+                </svg>
+              </div>
+              <span class="icon-size-tag">56px</span>
+            </div>
+            <div class="icon-sample">
+              <div class="app-squircle app-squircle--sm">
+                <svg width="22" height="22" viewBox="0 0 200 200" fill="#8B4AE3" aria-hidden="true">
+                  <use href="#tessivra-symbol-sm" />
+                </svg>
+              </div>
+              <span class="icon-size-tag">32px</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Monochrome White Variant -->
+      <section class="tile tile--black" aria-label="Monochrome White Variant">
+        <div class="tile-header">
+          <span class="tile-label">Monochrome White</span>
+          <span class="tile-meta">#FFFFFF</span>
+        </div>
+        <div class="tile-stage">
+          <div class="mono-stack">
+            <svg width="68" height="68" viewBox="0 0 200 200" fill="#FFFFFF" aria-label="Tessivra AI Monochrome White Symbol">
+              <use href="#tessivra-symbol" />
+            </svg>
+            <div class="lockup lockup--compact lockup--mono-white">
+              <svg width="36" height="36" viewBox="0 0 200 200" fill="#FFFFFF" aria-hidden="true">
+                <use href="#tessivra-symbol" />
+              </svg>
+              <span class="lockup-divider" aria-hidden="true"></span>
+              <div class="wordmark">
+                <span class="brand-main">Tessivra </span><span class="brand-ai">AI</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Monochrome Black Variant -->
+      <section class="tile tile--white" aria-label="Monochrome Black Variant">
+        <div class="tile-header">
+          <span class="tile-label">Monochrome Black</span>
+          <span class="tile-meta">#000000</span>
+        </div>
+        <div class="tile-stage">
+          <div class="mono-stack">
+            <svg width="68" height="68" viewBox="0 0 200 200" fill="#000000" aria-label="Tessivra AI Monochrome Black Symbol">
+              <use href="#tessivra-symbol" />
+            </svg>
+            <div class="lockup lockup--compact lockup--mono-black">
+              <svg width="36" height="36" viewBox="0 0 200 200" fill="#000000" aria-hidden="true">
+                <use href="#tessivra-symbol" />
+              </svg>
+              <span class="lockup-divider" aria-hidden="true"></span>
+              <div class="wordmark">
+                <span class="brand-main">Tessivra </span><span class="brand-ai">AI</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</body>
+</html>

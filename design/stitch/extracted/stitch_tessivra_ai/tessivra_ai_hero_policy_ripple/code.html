@@ -1,0 +1,681 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tessivra AI — Change One Line. See What It Touches.</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'deep-midnight': '#190B2E',
+        'royal-purple': '#4A1D78',
+        'spectral-violet': '#8B4AE3',
+        'soft-lavender': '#C2A4F4',
+        'pale-lilac': '#F0E8FF',
+        'obsidian': '#07030F',
+        'primary': '#7935D1',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#4A1D78',
+        'on-primary-container': '#F0E8FF',
+        'secondary': '#C2A4F4',
+        'on-secondary': '#190B2E',
+        'surface': '#090412',
+        'surface-container-low': '#120822',
+        'surface-container': '#190B2E',
+        'surface-container-high': '#221437',
+        'surface-container-highest': '#382A4D',
+        'on-surface': '#F0E8FF',
+        'on-surface-variant': '#CDC2D6',
+        'outline': '#4A1D78',
+        'outline-variant': '#342E3D',
+        'error': '#FF5449',
+        'on-error': '#2A2A2A',
+        'warning': '#E19E41',
+        'on-warning': '#190B2E',
+        'success': '#4ADE80',
+        'on-success': '#07030F',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+        'page-margin': '40px',
+      },
+      fontFamily: {
+        'display': ['"Manrope"', 'sans-serif'],
+        'headline': ['"Manrope"', 'sans-serif'],
+        'body': ['"Manrope"', 'sans-serif'],
+        'label': ['"Manrope"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-xl': ['64px', { lineHeight: '68px', letterSpacing: '-1.8px', fontWeight: '700' }],
+        'display-xl-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.8px', fontWeight: '700' }],
+        'display-lg': ['52px', { lineHeight: '58px', letterSpacing: '-1.4px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '36px', letterSpacing: '-0.6px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'body-lg': ['18px', { lineHeight: '28px', letterSpacing: '-0.1px', fontWeight: '400' }],
+        'body-md': ['15px', { lineHeight: '23px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.4px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '280ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+
+    .hero-stage-bg {
+      background:
+        radial-gradient(ellipse 64% 58% at 72% 46%, rgba(74, 29, 120, 0.22) 0%, rgba(25, 11, 46, 0.12) 48%, transparent 78%),
+        radial-gradient(ellipse 52% 48% at 18% 88%, rgba(139, 74, 227, 0.14) 0%, rgba(74, 29, 120, 0.08) 52%, transparent 80%),
+        #07030F;
+    }
+
+    .stage-vignette {
+      background:
+        radial-gradient(ellipse 46% 62% at 22% 52%, rgba(7, 3, 15, 0.62) 0%, rgba(7, 3, 15, 0.22) 58%, transparent 100%),
+        linear-gradient(180deg, rgba(7, 3, 15, 0.45) 0%, transparent 14%, transparent 86%, rgba(7, 3, 15, 0.35) 100%);
+    }
+
+    .headline-gradient {
+      background: linear-gradient(100deg, #F0E8FF 0%, #C2A4F4 48%, #8B4AE3 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .nav-glass {
+      background: rgba(25, 11, 46, 0.42);
+      border: 1px solid rgba(240, 232, 255, 0.12);
+      backdrop-filter: blur(16px);
+    }
+
+    .cta-primary {
+      background: linear-gradient(135deg, #8B4AE3 0%, #7935D1 100%);
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.42),
+        0 0 32px -4px rgba(139, 74, 227, 0.58),
+        0 14px 28px -8px rgba(7, 3, 15, 0.85);
+    }
+
+    .cta-primary:hover {
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.56),
+        0 0 42px 0 rgba(194, 164, 244, 0.64),
+        0 16px 32px -6px rgba(139, 74, 227, 0.72);
+    }
+
+    .glass-pane-primary {
+      background: linear-gradient(145deg, rgba(34, 20, 55, 0.72) 0%, rgba(18, 8, 34, 0.82) 100%);
+      border: 1px solid rgba(240, 232, 255, 0.18);
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.2),
+        0 32px 64px -16px rgba(7, 3, 15, 0.92),
+        0 0 48px -12px rgba(139, 74, 227, 0.26);
+      backdrop-filter: blur(22px);
+    }
+
+    .glass-card-depth-1 {
+      background: linear-gradient(145deg, rgba(25, 11, 46, 0.68) 0%, rgba(12, 5, 24, 0.78) 100%);
+      border: 1px solid rgba(194, 164, 244, 0.16);
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.12),
+        0 24px 48px -14px rgba(7, 3, 15, 0.88);
+      backdrop-filter: blur(18px);
+    }
+
+    .glass-card-depth-2 {
+      background: linear-gradient(145deg, rgba(25, 11, 46, 0.56) 0%, rgba(12, 5, 24, 0.68) 100%);
+      border: 1px solid rgba(194, 164, 244, 0.13);
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.1),
+        0 20px 40px -14px rgba(7, 3, 15, 0.84);
+      backdrop-filter: blur(14px);
+    }
+
+    .glass-card-depth-3 {
+      background: linear-gradient(145deg, rgba(25, 11, 46, 0.46) 0%, rgba(12, 5, 24, 0.6) 100%);
+      border: 1px solid rgba(194, 164, 244, 0.11);
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.08),
+        0 18px 36px -14px rgba(7, 3, 15, 0.8);
+      backdrop-filter: blur(12px);
+    }
+
+    .glass-card-dim {
+      background: rgba(14, 10, 22, 0.56);
+      border: 1px solid rgba(160, 156, 175, 0.24);
+      box-shadow: 0 14px 30px -12px rgba(7, 3, 15, 0.78);
+      backdrop-filter: blur(10px);
+    }
+
+    .status-glass-pill {
+      background: rgba(25, 11, 46, 0.58);
+      border: 1px solid rgba(240, 232, 255, 0.16);
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.12),
+        0 10px 24px -8px rgba(7, 3, 15, 0.82);
+      backdrop-filter: blur(16px);
+    }
+
+    .glow-14 {
+      color: #F0E8FF;
+      text-shadow:
+        0 0 18px rgba(194, 164, 244, 0.9),
+        0 0 36px rgba(139, 74, 227, 0.85);
+      background: radial-gradient(circle, rgba(139, 74, 227, 0.34) 0%, rgba(139, 74, 227, 0) 72%);
+    }
+
+    .amber-highlight {
+      background: rgba(225, 158, 65, 0.16);
+      border: 1px solid rgba(225, 158, 65, 0.42);
+      color: #E19E41;
+      box-shadow: 0 0 16px -4px rgba(225, 158, 65, 0.32);
+    }
+
+    @keyframes pulseTravel {
+      0% {
+        stroke-dashoffset: 240;
+        opacity: 0;
+      }
+      18% {
+        opacity: 0.95;
+      }
+      82% {
+        opacity: 0.95;
+      }
+      100% {
+        stroke-dashoffset: -240;
+        opacity: 0;
+      }
+    }
+
+    .thread-pulse {
+      stroke-dasharray: 44 200;
+      animation: pulseTravel 4.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    .thread-pulse-delay-1 {
+      animation-delay: 0.55s;
+    }
+
+    .thread-pulse-delay-2 {
+      animation-delay: 1.15s;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .thread-pulse {
+        animation: none !important;
+        opacity: 0.65;
+      }
+    }
+  </style>
+</head>
+<body class="bg-obsidian text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div id="hero-root" class="relative min-h-[1024px] overflow-hidden flex flex-col justify-between hero-stage-bg" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Sweeping Silky Violet Light Ribbons (Lower-Left to Upper-Right, running past the fold) -->
+    <canvas id="silk-ribbons-canvas" class="pointer-events-none absolute inset-0 w-full h-full" aria-hidden="true"></canvas>
+
+    <!-- Subtle Stage Readability Vignette -->
+    <div class="pointer-events-none absolute inset-0 stage-vignette" aria-hidden="true"></div>
+
+    <!-- Minimal Top Navigation -->
+    <header class="relative z-30 w-full max-w-[1320px] mx-auto px-6 sm:px-page-margin pt-gutter-lg sm:pt-gutter-xl pb-gutter-md flex items-center justify-between gap-gutter-md">
+      <a href="#" class="inline-flex items-center gap-3 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary rounded-md shrink-0">
+        <svg width="30" height="30" viewBox="0 0 200 200" fill="#8B4AE3" aria-hidden="true">
+          <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z"></path>
+          <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(90 100 100)"></path>
+          <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(180 100 100)"></path>
+          <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(270 100 100)"></path>
+        </svg>
+        <span class="font-display font-semibold text-headline-md tracking-tight text-on-primary">Tessivra <span class="text-secondary font-medium">AI</span></span>
+      </a>
+
+      <nav class="hidden md:flex items-center gap-1 px-2 py-1.5 rounded-full nav-glass" aria-label="Primary">
+        <a href="#platform" class="font-label text-label-lg text-on-surface hover:text-on-primary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary rounded-full px-4 py-1.5">
+          <span data-design-text-token="label-lg">Platform</span>
+        </a>
+        <a href="#how-it-works" class="font-label text-label-lg text-on-surface hover:text-on-primary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary rounded-full px-4 py-1.5">
+          <span data-design-text-token="label-lg">How it works</span>
+        </a>
+        <a href="#security" class="font-label text-label-lg text-on-surface hover:text-on-primary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary rounded-full px-4 py-1.5">
+          <span data-design-text-token="label-lg">Security</span>
+        </a>
+      </nav>
+
+      <div class="flex items-center gap-gutter-sm shrink-0">
+        <a href="#sign-in" class="hidden sm:inline-flex px-gutter-md py-2 rounded-full font-label text-label-lg text-on-surface-variant hover:text-on-primary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary">
+          <span data-design-text-token="label-lg">Sign in</span>
+        </a>
+        <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center px-5 py-2.5 rounded-full text-on-primary font-label text-label-lg transition-transform duration-state-change active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary cta-primary">
+          <span data-design-text-token="label-lg">Get started</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 45% / 55% Split Hero -->
+    <main class="relative z-20 flex-1 flex items-center w-full max-w-[1340px] mx-auto px-6 sm:px-page-margin py-6 lg:py-8">
+      <div class="w-full flex flex-col lg:flex-row items-center gap-12 lg:gap-6">
+        <!-- LEFT (45%): Headline, Subline, Actions -->
+        <div class="w-full lg:w-[46%] flex flex-col items-start text-left gap-gutter-lg shrink-0">
+          <h1 class="font-display font-medium text-display-xl-mobile lg:text-display-xl text-on-surface">
+            <span data-design-text-token="display-xl" class="block font-medium">Change one line.</span>
+            <span data-design-text-token="display-xl" class="block font-medium headline-gradient">See what it touches.</span>
+          </h1>
+
+          <p class="font-body text-body-lg text-on-surface-variant max-w-[460px] text-pretty">
+            <span data-design-text-token="body-lg">Find outdated knowledge and potential impacts, with evidence your team can review.</span>
+          </p>
+
+          <div class="flex flex-wrap items-center gap-gutter-lg pt-gutter-xs">
+            <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center px-7 py-3.5 rounded-full text-on-primary font-label text-label-lg transition-transform duration-state-change active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary cta-primary">
+              <span data-design-text-token="label-lg">See it in action</span>
+            </button>
+
+            <a href="#book-a-demo" class="inline-flex items-center gap-2 py-2 font-label text-label-lg text-on-surface hover:text-secondary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary rounded-md">
+              <span data-design-text-token="label-lg">Book a demo</span>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3.5 8h9"></path>
+                <path d="M8.5 4l4 4-4 4"></path>
+              </svg>
+            </a>
+          </div>
+        </div>
+
+        <!-- RIGHT (55%): Focal Policy Change & Light-Thread Impact Cascade -->
+        <div class="w-full lg:w-[54%] flex flex-col items-center lg:items-end">
+          <div id="impact-stage" class="relative w-full max-w-[700px] min-h-[500px] sm:min-h-[520px] flex flex-col justify-center">
+            <!-- Fine Curved Violet Light Threads SVG Overlay (above cards, routing strictly through whitespace) -->
+            <svg id="light-threads-svg" class="pointer-events-none absolute inset-0 w-full h-full z-40 overflow-visible" aria-hidden="true">
+              <defs>
+                <linearGradient id="thread-grad-1" x1="0%" y1="50%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#F0E8FF" stop-opacity="1"></stop>
+                  <stop offset="45%" stop-color="#C2A4F4" stop-opacity="0.95"></stop>
+                  <stop offset="100%" stop-color="#8B4AE3" stop-opacity="0.9"></stop>
+                </linearGradient>
+                <linearGradient id="thread-grad-2" x1="0%" y1="50%" x2="100%" y2="50%">
+                  <stop offset="0%" stop-color="#F0E8FF" stop-opacity="1"></stop>
+                  <stop offset="50%" stop-color="#C2A4F4" stop-opacity="0.95"></stop>
+                  <stop offset="100%" stop-color="#8B4AE3" stop-opacity="0.9"></stop>
+                </linearGradient>
+                <linearGradient id="thread-grad-3" x1="0%" y1="20%" x2="100%" y2="90%">
+                  <stop offset="0%" stop-color="#F0E8FF" stop-opacity="1"></stop>
+                  <stop offset="50%" stop-color="#C2A4F4" stop-opacity="0.95"></stop>
+                  <stop offset="100%" stop-color="#8B4AE3" stop-opacity="0.9"></stop>
+                </linearGradient>
+                <filter id="thread-glow" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="4" result="blur"></feGaussianBlur>
+                  <feMerge>
+                    <feMergeNode in="blur"></feMergeNode>
+                    <feMergeNode in="SourceGraphic"></feMergeNode>
+                  </feMerge>
+                </filter>
+              </defs>
+              <g id="threads-layer" filter="url(#thread-glow)"></g>
+            </svg>
+
+            <!-- Depth Cards Behind (Right Side at Staggered Depths) -->
+            <div class="relative w-full h-[470px] sm:h-[496px]">
+              <!-- Card 1: Support SOP (Upper Right, Mid-Near Depth) -->
+              <article id="card-sop" class="glass-card-depth-1 rounded-lg px-5 py-4 w-[248px] sm:w-[264px] absolute right-4 sm:right-6 top-1 z-10">
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <span class="font-label text-label-sm text-on-surface">
+                    <span data-design-text-token="label-sm">Support SOP</span>
+                  </span>
+                  <span class="font-label text-label-sm text-on-surface-variant">
+                    <span data-design-text-token="label-sm">Section 3.2</span>
+                  </span>
+                </div>
+                <p class="font-body text-body-md text-on-surface-variant">
+                  <span data-design-text-token="body-md" class="block">Approve return requests within</span>
+                  <span id="target-sop" class="inline-flex items-center px-1.5 py-0.5 mt-1 rounded-sm amber-highlight">
+                    <span data-design-text-token="body-md">7 days</span>
+                  </span>
+                  <span data-design-text-token="body-md"> of delivery.</span>
+                </p>
+              </article>
+
+              <!-- Card 2: Customer FAQ (Middle Right, Medium Depth) -->
+              <article id="card-faq" class="glass-card-depth-2 rounded-lg px-5 py-4 w-[248px] sm:w-[264px] absolute right-0 top-[164px] z-10">
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <span class="font-label text-label-sm text-on-surface">
+                    <span data-design-text-token="label-sm">Customer FAQ</span>
+                  </span>
+                  <span class="font-label text-label-sm text-on-surface-variant">
+                    <span data-design-text-token="label-sm">Help Center</span>
+                  </span>
+                </div>
+                <p class="font-body text-body-md text-on-surface-variant">
+                  <span data-design-text-token="body-md" class="block">Items may be returned up to</span>
+                  <span id="target-faq" class="inline-flex items-center px-1.5 py-0.5 mt-1 rounded-sm amber-highlight">
+                    <span data-design-text-token="body-md">7 days</span>
+                  </span>
+                  <span data-design-text-token="body-md"> after receipt.</span>
+                </p>
+              </article>
+
+              <!-- Card 3: Refund workflow (Lower Right, Deeper Depth) -->
+              <article id="card-workflow" class="glass-card-depth-3 rounded-lg px-5 py-4 w-[248px] sm:w-[264px] absolute right-4 sm:right-10 bottom-2 z-10">
+                <div class="flex items-center justify-between gap-2 mb-2">
+                  <span class="font-label text-label-sm text-on-surface">
+                    <span data-design-text-token="label-sm">Refund workflow</span>
+                  </span>
+                  <span class="font-label text-label-sm text-on-surface-variant">
+                    <span data-design-text-token="label-sm">Playbook</span>
+                  </span>
+                </div>
+                <p class="font-body text-body-md text-on-surface-variant">
+                  <span data-design-text-token="body-md" class="block">Auto-clear refund tickets within</span>
+                  <span id="target-workflow" class="inline-flex items-center px-1.5 py-0.5 mt-1 rounded-sm amber-highlight">
+                    <span data-design-text-token="body-md">7 days</span>
+                  </span>
+                  <span data-design-text-token="body-md"> of purchase.</span>
+                </p>
+              </article>
+
+              <!-- Primary Floating Frosted-Glass Pane (Foreground Left-Center) -->
+              <div id="primary-policy-pane" class="glass-pane-primary rounded-xl px-6 py-6 sm:px-7 sm:py-7 w-[300px] sm:w-[336px] xl:w-[356px] absolute left-0 top-[42%] -translate-y-1/2 z-30">
+                <div class="flex items-center justify-between gap-3 mb-4">
+                  <span class="font-label text-label-sm text-secondary">
+                    <span data-design-text-token="label-sm">Return Policy · v4.2</span>
+                  </span>
+                  <span class="font-label text-label-sm text-on-surface-variant">
+                    <span data-design-text-token="label-sm">Edited just now</span>
+                  </span>
+                </div>
+
+                <p class="font-display font-medium text-headline-lg text-on-surface tracking-tight">
+                  <span data-design-text-token="headline-lg">Refunds are accepted within </span>
+                  <span class="inline-flex items-baseline gap-2.5 mx-0.5">
+                    <span class="line-through text-on-surface-variant/80 decoration-on-surface-variant/90 font-normal">7</span>
+                    <span id="origin-14" class="relative inline-flex items-center justify-center px-2 py-0.5 rounded-md font-semibold glow-14">14</span>
+                  </span>
+                  <span data-design-text-token="headline-lg"> days.</span>
+                </p>
+              </div>
+
+              <!-- Card 4: Warranty terms (Smaller, Dim, Grey Outline, No Amber, No Thread) -->
+              <article id="card-warranty" class="glass-card-dim rounded-lg px-4 py-3.5 w-[236px] sm:w-[252px] absolute left-4 sm:left-6 bottom-2 z-10 opacity-90">
+                <div class="flex items-center justify-between gap-2 mb-1.5">
+                  <span class="font-label text-label-sm text-on-surface/85">
+                    <span data-design-text-token="label-sm">Warranty terms</span>
+                  </span>
+                </div>
+                <p class="font-body text-body-md text-on-surface-variant mb-2">
+                  <span data-design-text-token="body-md">Report defects within 7 days.</span>
+                </p>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full border border-outline-variant bg-surface-container-low font-label text-label-sm text-on-surface/80">
+                  <span data-design-text-token="label-sm">Different rule · Not affected</span>
+                </span>
+              </article>
+            </div>
+
+            <!-- Readable Glass Pill Status Line Below -->
+            <div class="mt-4 flex items-center justify-center lg:justify-end pr-0 sm:pr-6">
+              <div class="status-glass-pill inline-flex items-center px-4 py-1.5 rounded-full">
+                <p class="font-label text-label-sm text-on-surface tracking-wide">
+                  <span data-design-text-token="label-sm">3 potential impacts · 1 ruled out · Awaiting review</span>
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Scroll Cue Over Continuing Light Ribbons -->
+    <footer class="relative z-20 w-full max-w-[1320px] mx-auto px-6 sm:px-page-margin pb-6 pt-2 flex items-center justify-center">
+      <a href="#follow-the-change" class="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-variant hover:text-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary rounded-full px-3 py-1">
+        <span data-design-text-token="label-sm">Follow the change ↓</span>
+      </a>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.getElementById('hero-root');
+      const canvas = document.getElementById('silk-ribbons-canvas');
+      const impactStage = document.getElementById('impact-stage');
+      const threadsLayer = document.getElementById('threads-layer');
+      const originEl = document.getElementById('origin-14');
+      const targetEls = [
+        { el: document.getElementById('target-sop'), grad: 'url(#thread-grad-1)', delayClass: '' },
+        { el: document.getElementById('target-faq'), grad: 'url(#thread-grad-2)', delayClass: 'thread-pulse-delay-1' },
+        { el: document.getElementById('target-workflow'), grad: 'url(#thread-grad-3)', delayClass: 'thread-pulse-delay-2' }
+      ];
+
+      const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      // =========================================================================
+      // 1. SILKY DIAGONAL LIGHT RIBBONS (Lower-Left -> Upper-Right, past fold)
+      // =========================================================================
+      const ctx = canvas ? canvas.getContext('2d') : null;
+      let cW = 0, cH = 0, dpr = 1;
+
+      function resizeCanvas() {
+        if (!canvas || !root) return;
+        const rect = root.getBoundingClientRect();
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        cW = rect.width || 1440;
+        cH = rect.height || 900;
+        canvas.width = Math.round(cW * dpr);
+        canvas.height = Math.round(cH * dpr);
+      }
+
+      const ribbons = [
+        // Broad atmospheric deep-purple to violet ribbon (subtly faded back)
+        { startY: 1.06, endY: 0.14, thick: 0.24, amp1: 0.055, freq1: 2.4, speed1: 0.22, phase1: 0.3, amp2: 0.025, freq2: 4.1, speed2: 0.14, alpha: 0.09, edgeAlpha: 0.11, edgeW: 1.2 },
+        // Mid luminous spectral-violet to lavender ribbon
+        { startY: 0.96, endY: 0.06, thick: 0.15, amp1: 0.065, freq1: 2.8, speed1: 0.28, phase1: 1.6, amp2: 0.03, freq2: 3.6, speed2: 0.18, alpha: 0.11, edgeAlpha: 0.14, edgeW: 1.0 },
+        // Delicate crest ribbon
+        { startY: 1.12, endY: 0.24, thick: 0.09, amp1: 0.045, freq1: 3.2, speed1: 0.19, phase1: 2.9, amp2: 0.02, freq2: 4.8, speed2: 0.12, alpha: 0.07, edgeAlpha: 0.10, edgeW: 0.9 }
+      ];
+
+      function drawRibbon(time, cfg) {
+        const steps = 72;
+        const topPts = [];
+        const botPts = [];
+
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const x = -cW * 0.06 + t * cW * 1.12;
+          const baseY = cH * (cfg.startY + (cfg.endY - cfg.startY) * t);
+          const wave1 = Math.sin(t * cfg.freq1 + time * cfg.speed1 + cfg.phase1) * cfg.amp1 * cH;
+          const wave2 = Math.cos(t * cfg.freq2 - time * cfg.speed2 + cfg.phase1 * 0.7) * cfg.amp2 * cH;
+          const yCenter = baseY + wave1 + wave2;
+          const swell = 0.55 + 0.45 * Math.sin(t * Math.PI * 0.95 + 0.2);
+          const halfThick = cfg.thick * cH * swell * 0.5;
+          topPts.push({ x, y: yCenter - halfThick });
+          botPts.push({ x, y: yCenter + halfThick });
+        }
+
+        // Deep Purple (#4A1D78) -> Spectral Violet (#8B4AE3) -> Lavender (#C2A4F4)
+        const grad = ctx.createLinearGradient(0, cH * cfg.startY, cW, cH * cfg.endY);
+        grad.addColorStop(0, 'rgba(74, 29, 120, 0)');
+        grad.addColorStop(0.18, `rgba(74, 29, 120, ${(cfg.alpha * 0.9).toFixed(3)})`);
+        grad.addColorStop(0.52, `rgba(139, 74, 227, ${cfg.alpha.toFixed(3)})`);
+        grad.addColorStop(0.82, `rgba(194, 164, 244, ${(cfg.alpha * 0.85).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(194, 164, 244, 0)');
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(topPts[0].x, topPts[0].y);
+        for (let i = 1; i <= steps; i++) ctx.lineTo(topPts[i].x, topPts[i].y);
+        for (let i = steps; i >= 0; i--) ctx.lineTo(botPts[i].x, botPts[i].y);
+        ctx.closePath();
+        ctx.fill();
+
+        // Soft rim edge
+        const edgeGrad = ctx.createLinearGradient(0, cH, cW, 0);
+        edgeGrad.addColorStop(0, 'rgba(74, 29, 120, 0)');
+        edgeGrad.addColorStop(0.28, `rgba(139, 74, 227, ${(cfg.edgeAlpha * 0.7).toFixed(3)})`);
+        edgeGrad.addColorStop(0.64, `rgba(194, 164, 244, ${cfg.edgeAlpha.toFixed(3)})`);
+        edgeGrad.addColorStop(0.88, `rgba(240, 232, 255, ${(cfg.edgeAlpha * 0.85).toFixed(3)})`);
+        edgeGrad.addColorStop(1, 'rgba(194, 164, 244, 0)');
+
+        ctx.strokeStyle = edgeGrad;
+        ctx.lineWidth = cfg.edgeW;
+        ctx.beginPath();
+        ctx.moveTo(topPts[0].x, topPts[0].y);
+        for (let i = 1; i <= steps; i++) ctx.lineTo(topPts[i].x, topPts[i].y);
+        ctx.stroke();
+      }
+
+      function renderRibbons(timeSec) {
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, cW, cH);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < ribbons.length; i++) {
+          drawRibbon(timeSec, ribbons[i]);
+        }
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // 2. CURVED VIOLET LIGHT THREADS FROM "14" TO EACH "7 days" TARGET
+      // =========================================================================
+      function updateLightThreads() {
+        if (!impactStage || !threadsLayer || !originEl) return;
+        const paneEl = document.getElementById('primary-policy-pane');
+        const stageRect = impactStage.getBoundingClientRect();
+        const oRect = originEl.getBoundingClientRect();
+        const pRect = paneEl ? paneEl.getBoundingClientRect() : oRect;
+
+        // Start right at the bottom-center of "14" so threads drop cleanly into empty padding
+        const ox = oRect.left + oRect.width * 0.5 - stageRect.left;
+        const oy = oRect.bottom - stageRect.top - 2;
+        const exitX = pRect.right - stageRect.left + 12;
+
+        threadsLayer.innerHTML = '';
+
+        targetEls.forEach((item, idx) => {
+          if (!item.el) return;
+          const tRect = item.el.getBoundingClientRect();
+          // End cleanly at the left edge of each amber "7 days" highlight
+          const tx = tRect.left - stageRect.left - 2;
+          const ty = tRect.top + tRect.height * 0.5 - stageRect.top;
+
+          // Distinct, single smooth cubic Bezier curves fanning out from "14" without crossing any text
+          let c1x, c1y, c2x, c2y;
+          if (idx === 0) {
+            // Top card (Support SOP): drop below "days.", clear the main pane right edge, then sweep smoothly up
+            c1x = ox + 36;
+            c1y = oy + 32;
+            c2x = exitX + 42;
+            c2y = oy + 18;
+          } else if (idx === 1) {
+            // Middle card (Customer FAQ): deeper arc below "days.", then smooth rise to line 2
+            c1x = ox + 30;
+            c1y = oy + 46;
+            c2x = tx - 38;
+            c2y = ty + 20;
+          } else {
+            // Bottom card (Refund workflow): steeper graceful sweep through open space to bottom card
+            c1x = ox + 22;
+            c1y = oy + 64;
+            c2x = tx - 68;
+            c2y = ty - 4;
+          }
+          const d = `M ${ox.toFixed(1)} ${oy.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+
+          // Equally bright, thin glowing violet thread
+          const basePath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          basePath.setAttribute('d', d);
+          basePath.setAttribute('fill', 'none');
+          basePath.setAttribute('stroke', '#C2A4F4');
+          basePath.setAttribute('stroke-opacity', '0.92');
+          basePath.setAttribute('stroke-width', '1.45');
+          basePath.setAttribute('stroke-linecap', 'round');
+          threadsLayer.appendChild(basePath);
+
+          // Animated light pulse traveling along the thread
+          const pulsePath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          pulsePath.setAttribute('d', d);
+          pulsePath.setAttribute('fill', 'none');
+          pulsePath.setAttribute('stroke', '#F0E8FF');
+          pulsePath.setAttribute('stroke-width', '1.85');
+          pulsePath.setAttribute('stroke-linecap', 'round');
+          pulsePath.setAttribute('class', `thread-pulse ${item.delayClass}`.trim());
+          threadsLayer.appendChild(pulsePath);
+
+          // Bright dot at the "7 days" end
+          const endDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          endDot.setAttribute('cx', tx.toFixed(1));
+          endDot.setAttribute('cy', ty.toFixed(1));
+          endDot.setAttribute('r', '3');
+          endDot.setAttribute('fill', '#F0E8FF');
+          threadsLayer.appendChild(endDot);
+        });
+
+        // Bright origin dot at "14"
+        const originDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        originDot.setAttribute('cx', ox.toFixed(1));
+        originDot.setAttribute('cy', oy.toFixed(1));
+        originDot.setAttribute('r', '4');
+        originDot.setAttribute('fill', '#F0E8FF');
+        threadsLayer.appendChild(originDot);
+      }
+
+      function onResize() {
+        resizeCanvas();
+        updateLightThreads();
+      }
+
+      onResize();
+      window.addEventListener('resize', onResize);
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(updateLightThreads);
+      }
+
+      function animate(now) {
+        renderRibbons(now * 0.001);
+        if (!prefersReducedMotion) {
+          requestAnimationFrame(animate);
+        }
+      }
+
+      renderRibbons(0);
+      if (!prefersReducedMotion) {
+        requestAnimationFrame(animate);
+      }
+    })();
+  </script>
+
+
+</body></html>
