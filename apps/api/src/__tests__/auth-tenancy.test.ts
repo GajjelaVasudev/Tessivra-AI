@@ -41,7 +41,7 @@ const DATABASE_URL = process.env.DATABASE_URL;
 const RUN_PG_TESTS = Boolean(DATABASE_URL && process.env.TESSIVRA_RUN_PG_TESTS === "1");
 
 describe("Gate A — Authentication, RBAC & Tenant Security Unit Tests", () => {
-  it("requires explicit Better Auth & encryption secrets in production", () => {
+  it("requires explicit Better Auth, encryption, and Docling secrets in production", () => {
     expect(() =>
       parseEnv({
         NODE_ENV: "production",
@@ -49,12 +49,23 @@ describe("Gate A — Authentication, RBAC & Tenant Security Unit Tests", () => {
       }),
     ).toThrow(/BETTER_AUTH_SECRET/i);
 
+    expect(() =>
+      parseEnv({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgresql://tessivra:secret@localhost:5433/tessivra",
+        BETTER_AUTH_SECRET: "prod_secret_at_least_32_characters_long_abc123",
+        INTEGRATION_ENCRYPTION_KEY:
+          "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      }),
+    ).toThrow(/DOCLING_INTERNAL_TOKEN/i);
+
     const validProd = parseEnv({
       NODE_ENV: "production",
       DATABASE_URL: "postgresql://tessivra:secret@localhost:5433/tessivra",
       BETTER_AUTH_SECRET: "prod_secret_at_least_32_characters_long_abc123",
       INTEGRATION_ENCRYPTION_KEY:
         "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      DOCLING_INTERNAL_TOKEN: "prod_docling_internal_token_987654",
     });
     expect(validProd.NODE_ENV).toBe("production");
   });

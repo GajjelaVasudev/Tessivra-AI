@@ -206,6 +206,16 @@ const EnvSchema = z
         message: "INTEGRATION_ENCRYPTION_KEY must be explicitly configured in production",
       });
     }
+    if (
+      data.NODE_ENV === "production" &&
+      data.DOCLING_INTERNAL_TOKEN === "tessivra_internal_docling_dev_change_me"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DOCLING_INTERNAL_TOKEN"],
+        message: "DOCLING_INTERNAL_TOKEN must be explicitly configured in production",
+      });
+    }
     const hasGoogleClientId = data.GOOGLE_CLIENT_ID.length > 0;
     const hasGoogleClientSecret = data.GOOGLE_CLIENT_SECRET.length > 0;
     if (hasGoogleClientId !== hasGoogleClientSecret) {

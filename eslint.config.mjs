@@ -63,6 +63,13 @@ export default tseslint.config(
       parser: tseslint.parser,
       globals: globals.node,
     },
+    plugins: {
+      "@typescript-eslint": tseslint.plugin,
+    },
+    rules: {
+      "no-unused-vars": "off",
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+    },
   },
   eslintConfigPrettier,
 );
