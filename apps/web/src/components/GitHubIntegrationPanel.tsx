@@ -46,12 +46,9 @@ function readCallbackState(): {
   const params = new URLSearchParams(window.location.search);
   const githubParam = params.get("github");
   const installationIdParam = params.get("installation_id");
-  const hasCallbackParams =
-    githubParam !== null ||
-    installationIdParam !== null ||
-    params.has("connectionId") ||
-    params.has("setup_action") ||
-    params.has("reason");
+  const isGitHubCallback =
+    githubParam !== null || installationIdParam !== null || params.has("setup_action");
+  const hasCallbackParams = isGitHubCallback;
 
   if (githubParam === "connected") {
     return {
@@ -140,10 +137,18 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
     };
   }, [loadStatus]);
 
-  const hasActiveRun =
-    status?.connections.some((conn) =>
-      (conn.recentRuns ?? []).some((run) => run.status === "queued" || run.status === "running"),
-    ) ?? false;
+  const rawConnections: unknown = (status as { connections?: unknown } | null)?.connections;
+  const connectionsList: GitHubConnectionItem[] = Array.isArray(rawConnections)
+    ? (rawConnections as GitHubConnectionItem[])
+    : [];
+  const rawPermissions: unknown = (status as { requiredPermissions?: unknown } | null)
+    ?.requiredPermissions;
+  const requiredPermissionsList: string[] = Array.isArray(rawPermissions)
+    ? (rawPermissions as string[])
+    : [];
+  const hasActiveRun = connectionsList.some((conn) =>
+    (conn.recentRuns ?? []).some((run) => run.status === "queued" || run.status === "running"),
+  );
 
   useEffect(() => {
     if (!hasActiveRun) return;
@@ -424,13 +429,11 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
             <p>
               Callback URL: <code>{status.callbackUrl}</code>
             </p>
-            <p>
-              Required read-only permissions: {status.requiredPermissions.map((p) => p).join(", ")}
-            </p>
+            <p>Required read-only permissions: {requiredPermissionsList.join(", ")}</p>
           </div>
         )}
 
-        {status && status.connections.length === 0 && status.configured && (
+        {status && connectionsList.length === 0 && status.configured && (
           <p className="text-muted-foreground">No GitHub App installations connected yet.</p>
         )}
 
@@ -478,7 +481,7 @@ export function GitHubIntegrationPanel({ canManage }: { canManage: boolean }) {
           </form>
         )}
 
-        {status?.connections.map((conn) => (
+        {connectionsList.map((conn) => (
           <div key={conn.id} className="space-y-3 rounded-md border border-border p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">

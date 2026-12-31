@@ -64,6 +64,11 @@ export interface KnowledgeRelationshipDto {
   reviewedBy: string | null;
   reviewedAt: string | null;
   createdAt: string;
+  changeAnalysisId: string | null;
+  analysisGeneration: number | null;
+  sourceSection: string | null;
+  targetSection: string | null;
+  isHistoricalContext: boolean;
 }
 
 export interface KnowledgeSearchItemDto {
@@ -152,6 +157,11 @@ function toRelationshipDto(item: KnowledgeRelationshipWithMeta): KnowledgeRelati
     reviewedBy: rel.reviewedBy,
     reviewedAt: rel.reviewedAt ? rel.reviewedAt.toISOString() : null,
     createdAt: rel.createdAt.toISOString(),
+    changeAnalysisId: rel.changeAnalysisId ?? null,
+    analysisGeneration: item.analysisGeneration ?? null,
+    sourceSection: item.sourceSection ?? null,
+    targetSection: item.targetSection ?? null,
+    isHistoricalContext: item.isHistoricalContext ?? false,
   };
 }
 
@@ -236,6 +246,7 @@ export class KnowledgeService {
     documentId?: string;
     claimId?: string;
     entityId?: string;
+    analysisId?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: KnowledgeRelationshipDto[]; total: number }> {

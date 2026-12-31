@@ -515,10 +515,14 @@ describe("Sprint 1 — Organizational Knowledge Model, Embeddings, Version Compa
   });
 
   it("validates /api/knowledge endpoints with Zod strictly", async () => {
+    let lastRelationshipFilter: Record<string, unknown> | undefined;
     const mockKnowledgeService = {
       listEntities: () => Promise.resolve({ items: [], total: 0 }),
       getEntityById: () => Promise.reject(new Error("not found")),
-      listRelationships: () => Promise.resolve({ items: [], total: 0 }),
+      listRelationships: (filter?: Record<string, unknown>) => {
+        lastRelationshipFilter = filter;
+        return Promise.resolve({ items: [], total: 0 });
+      },
       reviewRelationship: () => Promise.reject(new Error("not found")),
       searchKnowledge: () =>
         Promise.resolve({ items: [], total: 0, limit: 20, offset: 0, mode: "hybrid" as const }),
@@ -553,6 +557,19 @@ describe("Sprint 1 — Organizational Knowledge Model, Embeddings, Version Compa
 
     const badUuid = await request(app).get("/api/knowledge/entities/not-a-uuid");
     expect(badUuid.status).toBe(400);
+
+    const badAnalysisId = await request(app).get(
+      "/api/knowledge/contradictions?analysisId=not-a-uuid",
+    );
+    expect(badAnalysisId.status).toBe(400);
+
+    const analysisUuid = crypto.randomUUID();
+    const goodContradictions = await request(app).get(
+      `/api/knowledge/contradictions?analysisId=${analysisUuid}`,
+    );
+    expect(goodContradictions.status).toBe(200);
+    expect(lastRelationshipFilter?.analysisId).toBe(analysisUuid);
+    expect(lastRelationshipFilter?.relationType).toBe("contradicts_claim");
 
     const goodSearch = await request(app).get("/api/knowledge/search?q=refund&mode=hybrid");
     expect(goodSearch.status).toBe(200);

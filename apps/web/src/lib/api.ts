@@ -1173,7 +1173,7 @@ export async function listGoogleDriveFolders(
 
 export async function updateGoogleDriveFolders(
   connectionId: string,
-  input: { folderIds: string[]; includeSubfolders?: boolean },
+  input: { folderIds: string[]; includeSubfolders?: boolean; mode?: "merge" | "replace" },
 ): Promise<IntegrationConnectionItem> {
   const res = await apiFetch(
     `/api/integrations/connections/${encodeURIComponent(connectionId)}/folders`,
