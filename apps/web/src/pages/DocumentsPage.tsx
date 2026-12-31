@@ -57,7 +57,11 @@ function formatEvidenceReference(section: DocumentSectionItem): string {
   return path ? `Section · ${path}` : `Node · ${section.anchor.itemType}`;
 }
 
-export function DocumentsPage() {
+export function DocumentsPage({
+  initialDocumentId,
+}: {
+  initialDocumentId?: string | null;
+} = {}) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<DocumentDetail | null>(null);
@@ -122,6 +126,15 @@ export function DocumentsPage() {
       controller.abort();
     };
   }, [loadList]);
+
+  useEffect(() => {
+    if (!initialDocumentId) return;
+    const controller = new AbortController();
+    void refreshDetail(initialDocumentId, controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [initialDocumentId, refreshDetail]);
 
   const hasActiveJobs = useMemo(
     () =>

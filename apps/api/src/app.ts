@@ -14,6 +14,7 @@ import { buildOpenApiDocument } from "./openapi/spec.js";
 import { createSessionContextRouter } from "./routes/auth.js";
 import { createChangesRouter, createImpactFindingsRouter } from "./routes/changes.js";
 import { createClaimsRouter, createExtractionStatusRouter } from "./routes/claims.js";
+import { createDashboardRouter } from "./routes/dashboard.js";
 import { createDocumentsRouter } from "./routes/documents.js";
 import {
   createGitHubInstallCallbackRouter,
@@ -27,6 +28,7 @@ import { createOrgIntelligenceRouter } from "./routes/org-intelligence.js";
 import { createExecutionsRouter } from "./routes/executions.js";
 import { createRemediationRouter } from "./routes/remediation.js";
 import type { ChangeAnalysisService } from "./services/change-service.js";
+import type { DashboardService } from "./services/dashboard-service.js";
 import type { DocumentService } from "./services/document-service.js";
 import type { ExecutionService } from "./execution/execution-service.js";
 import type { ExtractionService } from "./services/extraction-service.js";
@@ -45,6 +47,7 @@ export interface CreateAppDependencies {
   systemDb?: AppDatabase;
   authResolver?: AuthContextResolver;
   tenantRunner?: TenantTransactionRunner;
+  dashboardService?: DashboardService;
   documentService?: DocumentService;
   extractionService?: ExtractionService;
   changeService?: ChangeAnalysisService;
@@ -63,6 +66,7 @@ export function createApp({
   systemDb,
   authResolver,
   tenantRunner,
+  dashboardService,
   documentService,
   extractionService,
   changeService,
@@ -129,6 +133,16 @@ export function createApp({
 
   const authGate = requireAuth(authResolver);
 
+  if (dashboardService) {
+    app.use(
+      "/api/dashboard",
+      authGate,
+      createDashboardRouter({
+        dashboardService,
+        ...(tenantRunner ? { tenantRunner } : {}),
+      }),
+    );
+  }
 
   if (documentService) {
     app.use(

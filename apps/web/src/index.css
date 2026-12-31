@@ -209,3 +209,249 @@
     opacity: 1 !important;
   }
 }
+
+/* Scoped Obsidian & Spectral Violet authenticated workspace shell (Stitch approved palette) */
+.tessivra-app {
+  /* Override Tailwind semantic HSL tokens so existing pages harmonize inside the Obsidian shell */
+  --background: 260 67% 4%;
+  --foreground: 262 100% 95%;
+  --card: 264 56% 10%;
+  --card-foreground: 262 100% 95%;
+  --primary: 266 64% 52%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 265 44% 15%;
+  --secondary-foreground: 262 100% 95%;
+  --muted: 264 46% 13%;
+  --muted-foreground: 274 20% 72%;
+  --destructive: 4 100% 64%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 266 19% 22%;
+  --radius: 0.75rem;
+
+  --t-obsidian: #07030f;
+  --t-surface: #090412;
+  --t-surface-low: #120822;
+  --t-surface-container: #190b2e;
+  --t-surface-high: #221437;
+  --t-surface-highest: #382a4d;
+  --t-outline: #4a1d78;
+  --t-outline-variant: #342e3d;
+  --t-primary: #7935d1;
+  --t-spectral: #8b4ae3;
+  --t-lavender: #c2a4f4;
+  --t-lilac: #f0e8ff;
+  --t-muted: #cdc2d6;
+  --t-warning: #e19e41;
+  --t-success: #4ade80;
+  --t-error: #ff5449;
+
+  background:
+    radial-gradient(65% 48% at 72% 8%, rgba(139, 74, 227, 0.14), transparent 68%),
+    radial-gradient(45% 38% at 14% 28%, rgba(74, 29, 120, 0.18), transparent 72%), var(--t-obsidian);
+  color: var(--t-lilac);
+  font-family:
+    "Manrope",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tessivra-app .font-app-mono {
+  font-family: "Spline Sans Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.tessivra-app .floating-sidebar {
+  border-radius: 28px;
+  background: linear-gradient(180deg, rgba(16, 9, 28, 0.92) 0%, rgba(9, 4, 18, 0.96) 100%);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(194, 164, 244, 0.14);
+  box-shadow:
+    0 0 36px -12px rgba(139, 74, 227, 0.32),
+    inset 0 1px 0 0 rgba(240, 232, 255, 0.1);
+}
+
+.tessivra-app .sidebar-transition {
+  transition: width 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.tessivra-app .sidebar-pill-active {
+  background: linear-gradient(135deg, #7935d1 0%, #8b4ae3 100%);
+  box-shadow:
+    0 6px 20px -4px rgba(139, 74, 227, 0.65),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+}
+
+.tessivra-app .sidebar-subitem-selected {
+  background: rgba(34, 20, 55, 0.85);
+  border-color: rgba(194, 164, 244, 0.2);
+}
+
+.tessivra-app .btn-glass-primary {
+  background:
+    radial-gradient(
+      70% 55% at 50% 100%,
+      rgba(194, 164, 244, 0.36) 0%,
+      rgba(139, 74, 227, 0.18) 55%,
+      rgba(18, 8, 34, 0) 100%
+    ),
+    linear-gradient(180deg, rgba(36, 22, 58, 0.94) 0%, rgba(12, 6, 22, 0.97) 100%);
+  border: 1px solid rgba(240, 232, 255, 0.22);
+  color: #f0e8ff;
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.18),
+    inset 0 -3px 10px -2px rgba(139, 74, 227, 0.85),
+    0 8px 22px -6px rgba(139, 74, 227, 0.55);
+  transition:
+    transform 160ms ease-out,
+    box-shadow 160ms ease-out,
+    border-color 160ms ease-out,
+    opacity 160ms ease-out;
+}
+
+.tessivra-app .btn-glass-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(240, 232, 255, 0.34);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
+    inset 0 -4px 12px -2px rgba(194, 164, 244, 0.95),
+    0 10px 26px -5px rgba(139, 74, 227, 0.72);
+}
+
+.tessivra-app .btn-glass-secondary {
+  background: linear-gradient(180deg, rgba(28, 17, 45, 0.88) 0%, rgba(11, 5, 20, 0.95) 100%);
+  border: 1px solid rgba(194, 164, 244, 0.18);
+  color: #f0e8ff;
+  box-shadow: inset 0 1px 0 0 rgba(240, 232, 255, 0.1);
+  transition:
+    transform 160ms ease-out,
+    border-color 160ms ease-out,
+    background-color 160ms ease-out,
+    opacity 160ms ease-out;
+}
+
+.tessivra-app .btn-glass-secondary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(194, 164, 244, 0.34);
+}
+
+.tessivra-app .active-change-aurora {
+  background: radial-gradient(
+    62% 70% at 38% 50%,
+    rgba(139, 74, 227, 0.24) 0%,
+    rgba(74, 29, 120, 0.14) 45%,
+    rgba(7, 3, 15, 0) 78%
+  );
+}
+
+.tessivra-app .active-change-border {
+  background: linear-gradient(135deg, #4a1d78 0%, #8b4ae3 50%, #c2a4f4 100%);
+  box-shadow:
+    0 0 44px -10px rgba(139, 74, 227, 0.42),
+    0 20px 44px -16px rgba(7, 3, 15, 0.92);
+}
+
+.tessivra-app .active-change-glass {
+  background: linear-gradient(180deg, rgba(25, 11, 46, 0.86) 0%, rgba(12, 6, 24, 0.92) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: inset 0 1px 0 0 rgba(240, 232, 255, 0.14);
+}
+
+.tessivra-app .luminous-card {
+  background: linear-gradient(180deg, rgba(25, 11, 46, 0.78) 0%, rgba(12, 6, 24, 0.9) 100%);
+  border: 1px solid rgba(194, 164, 244, 0.14);
+  box-shadow:
+    inset 0 1px 0 0 rgba(240, 232, 255, 0.08),
+    0 10px 28px -14px rgba(0, 0, 0, 0.75);
+  transition:
+    border-color 180ms ease-out,
+    box-shadow 180ms ease-out;
+}
+
+.tessivra-app .luminous-card:hover {
+  border-color: rgba(139, 74, 227, 0.4);
+  box-shadow:
+    inset 0 1px 0 0 rgba(240, 232, 255, 0.12),
+    0 12px 30px -12px rgba(139, 74, 227, 0.22);
+}
+
+.tessivra-app .luminous-row {
+  background: linear-gradient(180deg, rgba(25, 11, 46, 0.82) 0%, rgba(14, 7, 26, 0.92) 100%);
+  border: 1px solid rgba(194, 164, 244, 0.14);
+  box-shadow: inset 0 1px 0 0 rgba(240, 232, 255, 0.07);
+  transition:
+    border-color 160ms ease-out,
+    box-shadow 160ms ease-out,
+    transform 160ms ease-out,
+    background-color 160ms ease-out;
+}
+
+.tessivra-app .luminous-row:hover {
+  transform: translateY(-1px);
+  border-color: rgba(139, 74, 227, 0.55);
+  box-shadow:
+    inset 0 1px 0 0 rgba(240, 232, 255, 0.12),
+    0 6px 20px -8px rgba(139, 74, 227, 0.32);
+}
+
+.tessivra-app .graphite-popover {
+  background: linear-gradient(180deg, rgba(24, 15, 38, 0.97) 0%, rgba(12, 7, 22, 0.99) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(194, 164, 244, 0.2);
+  box-shadow:
+    0 24px 56px -12px rgba(0, 0, 0, 0.9),
+    0 0 32px -12px rgba(139, 74, 227, 0.26),
+    inset 0 1px 0 0 rgba(240, 232, 255, 0.12);
+}
+
+.tessivra-app .glow-value {
+  color: #c2a4f4;
+  text-shadow:
+    0 0 24px rgba(139, 74, 227, 0.8),
+    0 0 10px rgba(194, 164, 244, 0.45);
+}
+
+.tessivra-app .dot-glow-amber {
+  box-shadow: 0 0 8px rgba(225, 158, 65, 0.85);
+}
+
+.tessivra-app .dot-glow-violet {
+  box-shadow: 0 0 8px rgba(139, 74, 227, 0.85);
+}
+
+.tessivra-app .obsidian-input {
+  background: rgba(12, 6, 22, 0.82);
+  border: 1px solid rgba(194, 164, 244, 0.18);
+  color: #f0e8ff;
+}
+
+.tessivra-app .obsidian-input::placeholder {
+  color: rgba(205, 194, 214, 0.55);
+}
+
+.tessivra-app .obsidian-input:focus {
+  outline: none;
+  border-color: rgba(139, 74, 227, 0.7);
+  box-shadow: 0 0 0 3px rgba(139, 74, 227, 0.18);
+}
+
+/* Harmonize select dropdown options and legacy light-tinted badges inside Obsidian workspace */
+.tessivra-app select option {
+  background-color: #120822;
+  color: #f0e8ff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tessivra-app .sidebar-transition,
+  .tessivra-app .btn-glass-primary,
+  .tessivra-app .btn-glass-secondary,
+  .tessivra-app .luminous-card,
+  .tessivra-app .luminous-row {
+    transition: none !important;
+    transform: none !important;
+  }
+}

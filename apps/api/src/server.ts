@@ -61,6 +61,7 @@ import { KnowledgeEmbeddingService } from "./knowledge/embedding-service.js";
 import { createBetterAuthResolver, createDatabaseTenantRunner } from "./middleware/auth.js";
 import { HttpDoclingClient } from "./parsing/docling-client.js";
 import { ChangeAnalysisService } from "./services/change-service.js";
+import { DashboardService } from "./services/dashboard-service.js";
 import { DocumentService } from "./services/document-service.js";
 import { ExtractionService } from "./services/extraction-service.js";
 import { GitHubIntegrationService } from "./services/github-integration-service.js";
@@ -124,6 +125,7 @@ async function bootstrap(): Promise<void> {
   });
   const orgIntelligenceRepository = new DrizzleOrgIntelligenceRepository(db);
   const orgIntelligenceService = new OrgIntelligenceService(orgIntelligenceRepository);
+  const dashboardService = new DashboardService(db);
   const storage = new LocalFilesystemStorage(env.RESOLVED_UPLOAD_STORAGE_DIR);
 
   const boss = new PgBoss(env.DATABASE_URL);
@@ -503,6 +505,7 @@ async function bootstrap(): Promise<void> {
     systemDb,
     authResolver,
     tenantRunner,
+    dashboardService,
     documentService,
     extractionService,
     changeService,

@@ -19,6 +19,36 @@ function mockBaseFetch(
   return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 
+    if (url.endsWith("/api/dashboard/summary")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            permissions: {
+              documentRead: true,
+              claimRead: true,
+              changeRead: true,
+              proposalRead: true,
+              knowledgeRead: true,
+            },
+            metrics: {
+              indexedDocumentsCount: docs.length,
+              verifiedClaimsCount: 0,
+              potentialImpactsCount: 0,
+              findingsToReviewCount: 0,
+              awaitingProposalsCount: 0,
+              openPolicyChangesCount: 0,
+            },
+            proposalsSummary: { awaitingReview: 0, approved: 0, rejected: 0, total: 0 },
+            activeAnalysis: null,
+            needsAttention: [],
+            notifications: [],
+            activityFeed: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
     if (url.endsWith("/api/session/context")) {
       return Promise.resolve(
         new Response(
@@ -1052,6 +1082,7 @@ describe("App navigation, health status, and documents page", () => {
 
     mockBaseFetch([sampleDoc]);
     render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Documents$/i }));
 
     expect(await screen.findByText("refund-policy.pdf")).toBeInTheDocument();
     expect(screen.getByText("parsed")).toBeInTheDocument();
@@ -1074,6 +1105,7 @@ describe("App navigation, health status, and documents page", () => {
   it("validates unsupported file extension client-side before upload", async () => {
     mockBaseFetch([]);
     render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Documents$/i }));
 
     const input = await screen.findByTestId("file-input");
     const badFile = new File(["binary"], "malware.exe", { type: "application/octet-stream" });
@@ -1183,10 +1215,12 @@ describe("App navigation, health status, and documents page", () => {
     expect(await screen.findByText("Verified")).toBeInTheDocument();
   });
 
-  it("renders Better Auth sign-in gate when unauthenticated and keeps System Health reachable", async () => {
+  it("renders landing page and Better Auth sign-in gate when unauthenticated and keeps System Health reachable", async () => {
     mockBaseFetch([], { authenticated: false });
     render(<App />);
 
+    expect(await screen.findByText(/Change one line\./i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Sign in$/i }));
     expect(await screen.findByText(/Sign in to Tessivra AI/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Integrations/i })).not.toBeInTheDocument();
 
@@ -1409,6 +1443,36 @@ describe("App navigation, health status, and documents page", () => {
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/dashboard/summary")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              permissions: {
+                documentRead: true,
+                claimRead: true,
+                changeRead: true,
+                proposalRead: true,
+                knowledgeRead: true,
+              },
+              metrics: {
+                indexedDocumentsCount: 0,
+                verifiedClaimsCount: 0,
+                potentialImpactsCount: 0,
+                findingsToReviewCount: 0,
+                awaitingProposalsCount: 0,
+                openPolicyChangesCount: 0,
+              },
+              proposalsSummary: { awaitingReview: 0, approved: 0, rejected: 0, total: 0 },
+              activeAnalysis: null,
+              needsAttention: [],
+              notifications: [],
+              activityFeed: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+
       if (url.endsWith("/api/session/context")) {
         return Promise.resolve(
           new Response(
@@ -1729,6 +1793,360 @@ describe("App navigation, health status, and documents page", () => {
       expect(input).toHaveValue("");
       expect(linkCalls).toBe(2);
     } finally {
+      globalThis.fetch = baseFetch;
+    }
+  });
+
+  it("groups multi-claim document findings, summarizes buckets, and collapses related unaffected context in Policy Changes", async () => {
+    mockBaseFetch([]);
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.endsWith("/api/changes")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: "analysis-grouped",
+                  logicalDocumentId: "logical-pol",
+                  previousDocumentId: "doc-pol-v1",
+                  newDocumentId: "doc-pol-v2",
+                  previousDocumentFilename: "Refund Policy.docx",
+                  newDocumentFilename: "Refund Policy.docx",
+                  previousVersionNumber: 1,
+                  newVersionNumber: 2,
+                  previousExtractionRunId: "run-1",
+                  newExtractionRunId: "run-2",
+                  analysisGeneration: 1,
+                  executionStatus: "succeeded",
+                  aiMode: "live",
+                  modelName: "gemini-3.5-flash-lite",
+                  changesDetectedCount: 1,
+                  unchangedCount: 8,
+                  contradictionsCount: 1,
+                  supersessionsCount: 1,
+                  findingsCount: 3,
+                  errorCode: null,
+                  errorCategory: null,
+                  errorMessage: null,
+                  startedAt: "2026-12-15T00:00:00.000Z",
+                  completedAt: "2026-12-15T00:00:02.000Z",
+                  createdAt: "2026-12-15T00:00:00.000Z",
+                  updatedAt: "2026-12-15T00:00:02.000Z",
+                  changes: [],
+                  findings: [
+                    {
+                      id: "f-sop-1",
+                      analysisId: "analysis-grouped",
+                      claimChangeId: "chg-refund",
+                      affectedDocumentId: "doc-sop",
+                      affectedDocumentFilename: "Support SOP.docx",
+                      affectedClaimId: "c-1",
+                      affectedClaimStatement: "Step 2 states 7 calendar days.",
+                      impactClassification: "confirmed_outdated",
+                      impactCategory: "deadline_shift",
+                      relationshipType: "direct",
+                      relationshipExplanation: "Direct threshold match.",
+                      affectedTeams: ["Support Team"],
+                      affectedProcesses: ["Refund Processing"],
+                      reason: "SOP references 7 calendar days.",
+                      recommendedAction: "Update Support SOP.docx to 14 calendar days.",
+                      previousPolicyEvidence: [],
+                      updatedPolicyEvidence: [],
+                      affectedDocumentEvidence: [],
+                      confidence: 0.9,
+                      confidenceRationale: "Heuristic certainty score 90/100 (non-probabilistic).",
+                      severity: "high",
+                      severityRationale: "High severity.",
+                      reviewStatus: "proposed",
+                      reviewedBy: null,
+                      reviewedAt: null,
+                      createdAt: "2026-12-15T00:00:02.000Z",
+                      updatedAt: "2026-12-15T00:00:02.000Z",
+                      decisions: [],
+                    },
+                    {
+                      id: "f-sop-2",
+                      analysisId: "analysis-grouped",
+                      claimChangeId: "chg-refund",
+                      affectedDocumentId: "doc-sop",
+                      affectedDocumentFilename: "Support SOP.docx",
+                      affectedClaimId: "c-2",
+                      affectedClaimStatement: "Escalation table states 7 calendar days.",
+                      impactClassification: "confirmed_outdated",
+                      impactCategory: "deadline_shift",
+                      relationshipType: "direct",
+                      relationshipExplanation: "Direct threshold match.",
+                      affectedTeams: ["Support Team"],
+                      affectedProcesses: ["Refund Processing"],
+                      reason: "SOP table also references 7 calendar days.",
+                      recommendedAction: "Update Support SOP.docx from 7 to 14 calendar days.",
+                      previousPolicyEvidence: [],
+                      updatedPolicyEvidence: [],
+                      affectedDocumentEvidence: [],
+                      confidence: 0.88,
+                      confidenceRationale: "Heuristic certainty score 88/100 (non-probabilistic).",
+                      severity: "high",
+                      severityRationale: "High severity.",
+                      reviewStatus: "proposed",
+                      reviewedBy: null,
+                      reviewedAt: null,
+                      createdAt: "2026-12-15T00:00:02.000Z",
+                      updatedAt: "2026-12-15T00:00:02.000Z",
+                      decisions: [],
+                    },
+                    {
+                      id: "f-sop-unaff",
+                      analysisId: "analysis-grouped",
+                      claimChangeId: "chg-refund",
+                      affectedDocumentId: "doc-sop",
+                      affectedDocumentFilename: "Support SOP.docx",
+                      affectedClaimId: "c-3",
+                      affectedClaimStatement: "Agents verify order reference.",
+                      impactClassification: "related_unaffected",
+                      impactCategory: "deadline_shift",
+                      relationshipType: "indirect",
+                      relationshipExplanation: "Related procedural step.",
+                      affectedTeams: [],
+                      affectedProcesses: [],
+                      reason: "Unaffected verification step.",
+                      recommendedAction: "No immediate rule change required.",
+                      previousPolicyEvidence: [],
+                      updatedPolicyEvidence: [],
+                      affectedDocumentEvidence: [],
+                      confidence: 0.6,
+                      severity: "low",
+                      reviewStatus: "proposed",
+                      reviewedBy: null,
+                      reviewedAt: null,
+                      createdAt: "2026-12-15T00:00:02.000Z",
+                      updatedAt: "2026-12-15T00:00:02.000Z",
+                      decisions: [],
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return baseFetch(input, init);
+    });
+
+    try {
+      render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: /Policy Changes/i }));
+
+      expect(await screen.findByText(/does not modify source documents/i)).toBeInTheDocument();
+      expect(await screen.findByText(/2 claims grouped/i)).toBeInTheDocument();
+      expect(screen.getByText(/Step 2 states 7 calendar days/i)).toBeInTheDocument();
+      expect(screen.getByText(/Escalation table states 7 calendar days/i)).toBeInTheDocument();
+
+      // Unaffected group stays collapsed until toggled open
+      expect(
+        screen.getByText(/Related \/ Unaffected Context \(1 claims across 1 document group\)/i),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/Agents verify order reference/i)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Show unaffected/i }));
+      expect(await screen.findByText(/Agents verify order reference/i)).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = baseFetch;
+    }
+  });
+
+  it("separates active operational contradictions from prior-generation historical contradictions and preserves Google Drive OAuth params alongside GitHub panel", async () => {
+    mockBaseFetch([]);
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.endsWith("/api/changes")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: "analysis-gen9",
+                  logicalDocumentId: "logical-pol",
+                  previousDocumentId: "doc-pol-v1",
+                  newDocumentId: "doc-pol-v2",
+                  previousDocumentFilename: "Refund Policy.docx",
+                  newDocumentFilename: "Refund Policy.docx",
+                  previousVersionNumber: 1,
+                  newVersionNumber: 2,
+                  previousExtractionRunId: "run-1",
+                  newExtractionRunId: "run-2",
+                  analysisGeneration: 9,
+                  executionStatus: "succeeded",
+                  aiMode: "live",
+                  modelName: "gemini-3.5-flash-lite",
+                  changesDetectedCount: 1,
+                  unchangedCount: 9,
+                  contradictionsCount: 1,
+                  supersessionsCount: 1,
+                  findingsCount: 0,
+                  errorCode: null,
+                  errorCategory: null,
+                  errorMessage: null,
+                  startedAt: "2026-12-15T00:00:00.000Z",
+                  completedAt: "2026-12-15T00:00:02.000Z",
+                  createdAt: "2026-12-15T00:00:00.000Z",
+                  updatedAt: "2026-12-15T00:00:02.000Z",
+                  changes: [],
+                  findings: [],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+
+      if (url.includes("/api/knowledge/relationships")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: "contra-active-1",
+                  organizationId: "org-test",
+                  relationType: "contradicts_claim",
+                  status: "proposed",
+                  confidence: 0.92,
+                  rationale: "Internal conflict in Refund Policy.docx.",
+                  sourceEntity: null,
+                  targetEntity: null,
+                  sourceClaimId: "c-win",
+                  sourceClaimStatement: "Customers may request a refund within 7 calendar days.",
+                  targetClaimId: "c-elig",
+                  targetClaimStatement: "Refunds allowed within 14 calendar days.",
+                  sourceDocumentId: "doc-pol-v2",
+                  sourceDocumentFilename: "Refund Policy.docx",
+                  targetDocumentId: "doc-pol-v2",
+                  targetDocumentFilename: "Refund Policy.docx",
+                  evidenceId: null,
+                  targetEvidenceQuote: null,
+                  provenance: {
+                    documentId: "doc-pol-v2",
+                    documentVersionNumber: 2,
+                    sectionId: null,
+                    pageNo: 1,
+                    verbatimQuote: null,
+                    charStart: null,
+                    charEnd: null,
+                  },
+                  validFrom: null,
+                  validUntil: null,
+                  observedAt: "2026-12-14T00:00:00.000Z",
+                  reviewedBy: null,
+                  reviewedAt: null,
+                  createdAt: "2026-12-14T00:00:00.000Z",
+                  changeAnalysisId: "analysis-gen7",
+                  analysisGeneration: 7,
+                  sourceSection: "Refund Window",
+                  targetSection: "Eligibility",
+                  isHistoricalContext: false,
+                },
+                {
+                  id: "contra-historical-gen8",
+                  organizationId: "org-test",
+                  relationType: "contradicts_claim",
+                  status: "proposed",
+                  confidence: 0.92,
+                  rationale: "Demo walkthrough 14-day example vs 7-day policy.",
+                  sourceEntity: null,
+                  targetEntity: null,
+                  sourceClaimId: "c-demo",
+                  sourceClaimStatement: "User uploads refund-policy-v2.pdf effective 2027-01-01.",
+                  targetClaimId: "c-win",
+                  targetClaimStatement: "Customers may request a refund within 7 calendar days.",
+                  sourceDocumentId: "doc-arch",
+                  sourceDocumentFilename: "system-architecture.md",
+                  targetDocumentId: "doc-pol-v2",
+                  targetDocumentFilename: "Refund Policy.docx",
+                  evidenceId: null,
+                  targetEvidenceQuote: null,
+                  provenance: {
+                    documentId: "doc-arch",
+                    documentVersionNumber: 1,
+                    sectionId: null,
+                    pageNo: 1,
+                    verbatimQuote: null,
+                    charStart: null,
+                    charEnd: null,
+                  },
+                  validFrom: null,
+                  validUntil: null,
+                  observedAt: "2026-12-15T09:00:00.000Z",
+                  reviewedBy: null,
+                  reviewedAt: null,
+                  createdAt: "2026-12-15T09:00:00.000Z",
+                  changeAnalysisId: "analysis-gen8",
+                  analysisGeneration: 8,
+                  sourceSection: "2. End-to-End Flow: Refund Policy Demo",
+                  targetSection: "Refund Window",
+                  isHistoricalContext: true,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+
+      if (url.endsWith("/api/integrations/github/status")) {
+        // Verify GitHub panel tolerates minimal/missing connections payloads safely
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [], total: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+
+      return baseFetch(input, init);
+    });
+
+    try {
+      // Simulate Google Drive OAuth callback query redirect while GitHubIntegrationPanel mounts
+      window.history.replaceState(
+        {},
+        "",
+        "/?tab=integrations&oauth=connected&connectionId=conn-drive-e2e",
+      );
+      render(<App />);
+      expect(
+        await screen.findByText("Google Drive account connected cleanly via OAuth."),
+      ).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole("button", { name: /Policy Changes/i }));
+
+      expect(await screen.findByText("Detected Contradictions (1)")).toBeInTheDocument();
+      expect(screen.getByText(/Refund Policy\.docx · Refund Window/i)).toBeInTheDocument();
+      expect(screen.getByText(/Detected since Gen #7/i)).toBeInTheDocument();
+
+      // Historical demo Gen #8 proposal is preserved (proposed) inside collapsed section
+      expect(
+        screen.getByText(/Historical \/ Non-Operational & Dismissed Contradictions \(1\)/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(/User uploads refund-policy-v2\.pdf effective 2027-01-01\./i),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Show historical contradictions/i }));
+      expect(
+        await screen.findByText(/User uploads refund-policy-v2\.pdf effective 2027-01-01\./i),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/Historical · Gen #8/i)).toBeInTheDocument();
+      expect(screen.getByText(/Non-operational \/ historical context/i)).toBeInTheDocument();
+    } finally {
+      window.history.replaceState({}, "", "/");
       globalThis.fetch = baseFetch;
     }
   });

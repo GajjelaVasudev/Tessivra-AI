@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
+    "db:seed:core": "tsx src/db/seed-core-flow.ts",
     "test": "vitest run"
   },
   "dependencies": {
