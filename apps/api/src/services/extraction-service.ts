@@ -498,7 +498,7 @@ export class ExtractionService {
 
   async triggerExtraction(
     documentId: string,
-    options?: { force?: boolean },
+    options?: { force?: boolean; organizationId?: string },
   ): Promise<{ skipped: boolean; run: ExtractionRunDto }> {
     if (this.aiMode === "disabled") {
       throw new AppError(
@@ -529,6 +529,7 @@ export class ExtractionService {
     try {
       const jobId = await this.extractQueue.enqueue({
         documentId,
+        ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
         runId: request.run.id,
         jobGeneration: request.run.jobGeneration,
         aiMode: this.aiMode,
@@ -570,6 +571,7 @@ export class ExtractionService {
   }
 
   async listClaims(filter?: {
+    organizationId?: string;
     documentId?: string;
     reviewStatus?: ClaimReviewStatus;
     validationStatus?: ClaimValidationStatus;
@@ -581,6 +583,7 @@ export class ExtractionService {
   }
 
   async listRejectedCandidates(filter?: {
+    organizationId?: string;
     documentId?: string;
     runId?: string;
   }): Promise<RejectedClaimCandidateDto[]> {
@@ -591,40 +594,55 @@ export class ExtractionService {
     return rows.map(toRejectedCandidateDto);
   }
 
-  async getClaimById(claimId: string): Promise<ClaimDto> {
-    const record = await this.repository.getClaimById(claimId);
-    if (!record) {
+  async getClaimById(claimId: string, organizationId?: string): Promise<ClaimDto> {
+    const record = await this.repository.getClaimById(claimId, organizationId);
+    if (!record || (organizationId && record.claim.organizationId !== organizationId)) {
       throw new AppError(404, "CLAIM_NOT_FOUND", "Claim not found");
     }
     return toClaimDto(record);
   }
 
-  async getClaimEvidence(claimId: string): Promise<ClaimEvidenceDto[]> {
-    const claim = await this.getClaimById(claimId);
+  async getClaimEvidence(claimId: string, organizationId?: string): Promise<ClaimEvidenceDto[]> {
+    const claim = await this.getClaimById(claimId, organizationId);
     return claim.evidence;
   }
 
   async reviewClaim(input: {
     claimId: string;
+    organizationId?: string;
     decision: "approved" | "rejected";
-    reviewerIdentity?: string;
+    reviewerIdentity: string;
     decisionNote?: string;
   }): Promise<ClaimDto> {
-    const reviewerIdentity = input.reviewerIdentity?.trim() || "local-reviewer";
+    const reviewerIdentity = input.reviewerIdentity.trim();
+    if (!reviewerIdentity) {
+      throw new AppError(
+        400,
+        "REVIEWER_IDENTITY_REQUIRED",
+        "Authenticated reviewer identity is required",
+      );
+    }
     const trimmedNote = input.decisionNote?.trim();
     const updated = await this.repository.decideClaimReview({
       claimId: input.claimId,
+      ...(input.organizationId ? { organizationId: input.organizationId } : {}),
       newStatus: input.decision,
       reviewerIdentity,
       ...(trimmedNote ? { decisionNote: trimmedNote } : {}),
     });
-    if (!updated) {
+    if (
+      !updated ||
+      (input.organizationId && updated.claim.organizationId !== input.organizationId)
+    ) {
       throw new AppError(404, "CLAIM_NOT_FOUND", "Claim not found");
     }
     return toClaimDto(updated);
   }
 
-  async getStatusAndUsage(filter?: { documentId?: string }): Promise<ExtractionStatusAndUsageDto> {
+  async getStatusAndUsage(filter?: {
+    organizationId?: string;
+    documentId?: string;
+  }): Promise<ExtractionStatusAndUsageDto> {
     const summary = await this.repository.getStatusAndUsage(filter);
 
     let actualIn = 0;

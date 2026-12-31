@@ -1,0 +1,375 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tessivra AI — What Will Your Next Change Touch?</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'deep-midnight': '#190B2E',
+        'royal-purple': '#4A1D78',
+        'spectral-violet': '#8B4AE3',
+        'soft-lavender': '#C2A4F4',
+        'pale-lilac': '#F0E8FF',
+        'obsidian': '#07030F',
+        'primary': '#7935D1',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#4A1D78',
+        'on-primary-container': '#F0E8FF',
+        'secondary': '#C2A4F4',
+        'on-secondary': '#190B2E',
+        'surface': '#090412',
+        'surface-container-low': '#120822',
+        'surface-container': '#190B2E',
+        'surface-container-high': '#221437',
+        'surface-container-highest': '#382A4D',
+        'on-surface': '#F0E8FF',
+        'on-surface-variant': '#CDC2D6',
+        'outline': '#4A1D78',
+        'outline-variant': '#342E3D',
+        'error': '#FF5449',
+        'on-error': '#2A2A2A',
+        'warning': '#E19E41',
+        'on-warning': '#190B2E',
+        'success': '#4ADE80',
+        'on-success': '#07030F',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+        'page-margin': '40px',
+      },
+      fontFamily: {
+        'display': ['"Manrope"', 'sans-serif'],
+        'headline': ['"Manrope"', 'sans-serif'],
+        'body': ['"Manrope"', 'sans-serif'],
+        'label': ['"Manrope"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-xl': ['64px', { lineHeight: '68px', letterSpacing: '-1.8px', fontWeight: '700' }],
+        'display-xl-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.8px', fontWeight: '700' }],
+        'display-lg': ['52px', { lineHeight: '58px', letterSpacing: '-1.4px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '36px', letterSpacing: '-0.6px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'body-lg': ['18px', { lineHeight: '28px', letterSpacing: '-0.1px', fontWeight: '400' }],
+        'body-md': ['15px', { lineHeight: '23px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.4px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '280ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+
+    .closing-stage-bg {
+      background:
+        radial-gradient(ellipse 58% 48% at 50% 44%, rgba(139, 74, 227, 0.16) 0%, rgba(74, 29, 120, 0.08) 48%, transparent 78%),
+        #07030F;
+    }
+
+    .stage-vignette {
+      background:
+        radial-gradient(ellipse 52% 52% at 50% 46%, rgba(7, 3, 15, 0.45) 0%, transparent 76%),
+        linear-gradient(180deg, rgba(7, 3, 15, 0.35) 0%, transparent 18%, transparent 84%, rgba(7, 3, 15, 0.65) 100%);
+    }
+
+    .headline-gradient {
+      background: linear-gradient(100deg, #F0E8FF 0%, #C2A4F4 46%, #8B4AE3 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .cta-primary {
+      background: linear-gradient(135deg, #8B4AE3 0%, #7935D1 100%);
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.42),
+        0 0 32px -4px rgba(139, 74, 227, 0.58),
+        0 14px 28px -8px rgba(7, 3, 15, 0.85);
+    }
+
+    .cta-primary:hover {
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.56),
+        0 0 42px 0 rgba(194, 164, 244, 0.64),
+        0 16px 32px -6px rgba(139, 74, 227, 0.72);
+    }
+
+    .terminal-dot {
+      box-shadow:
+        0 0 12px 3px rgba(240, 232, 255, 0.8),
+        0 0 28px 6px rgba(139, 74, 227, 0.85);
+    }
+  </style>
+</head>
+<body class="bg-obsidian text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <section id="closing-root" class="relative min-h-[1024px] overflow-hidden flex flex-col justify-between closing-stage-bg" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Subtle Silky Violet Light Ribbons Behind Headline -->
+    <canvas id="silk-ribbons-canvas" class="pointer-events-none absolute inset-0 w-full h-full" aria-hidden="true"></canvas>
+    <div class="pointer-events-none absolute inset-0 stage-vignette" aria-hidden="true"></div>
+
+    <!-- Centered Violet Thread Entering From Top Edge & Ending in One Glowing Dot Above Headline -->
+    <svg id="closing-thread-svg" class="pointer-events-none absolute inset-0 w-full h-full z-20 overflow-visible" aria-hidden="true">
+      <defs>
+        <linearGradient id="closing-thread-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="260">
+          <stop offset="0%" stop-color="#C2A4F4" stop-opacity="0.25"></stop>
+          <stop offset="55%" stop-color="#C2A4F4" stop-opacity="0.88"></stop>
+          <stop offset="100%" stop-color="#F0E8FF" stop-opacity="0.98"></stop>
+        </linearGradient>
+      </defs>
+      <g id="closing-thread-layer"></g>
+    </svg>
+
+    <!-- Centered Closing Focal Point -->
+    <main class="relative z-30 flex-1 flex flex-col items-center justify-center text-center w-full max-w-[1320px] mx-auto px-6 sm:px-page-margin pt-24 pb-12">
+      <div class="flex flex-col items-center gap-6 max-w-[780px] relative">
+        <!-- Terminal Glowing Dot Above Headline -->
+        <span id="terminal-dot" class="terminal-dot w-3 h-3 rounded-full bg-on-primary border-2 border-secondary mb-2" aria-hidden="true"></span>
+
+        <h2 class="font-display font-medium text-display-xl-mobile lg:text-display-xl text-on-surface text-balance">
+          <span data-design-text-token="display-xl" class="font-medium">What will your next change </span>
+          <span data-design-text-token="display-xl" class="font-medium headline-gradient">touch?</span>
+        </h2>
+
+        <p class="font-body text-body-lg text-on-surface-variant max-w-[520px] text-pretty">
+          <span data-design-text-token="body-lg">Bring one policy change. See how Tessivra traces it.</span>
+        </p>
+
+        <div class="flex flex-wrap items-center justify-center gap-gutter-lg pt-2">
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center px-7 py-3.5 rounded-full text-on-primary font-label text-label-lg transition-transform duration-state-change active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary cta-primary cursor-pointer">
+            <span data-design-text-token="label-lg">Book a demo</span>
+          </button>
+
+          <a href="#see-it-in-action" class="inline-flex items-center gap-2 py-2 font-label text-label-lg text-on-surface hover:text-secondary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary rounded-md">
+            <span data-design-text-token="label-lg">See it in action</span>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 8h9"></path>
+              <path d="M8.5 4l4 4-4 4"></path>
+            </svg>
+          </a>
+        </div>
+      </div>
+    </main>
+
+    <!-- Thin Divider & Footer -->
+    <footer class="relative z-30 w-full max-w-[1320px] mx-auto px-6 sm:px-page-margin pb-8">
+      <div class="border-t border-outline-variant/60 pt-6 flex flex-col gap-4">
+        <div class="flex flex-col md:flex-row items-center justify-between gap-5">
+          <!-- Logo & Wordmark (Left) -->
+          <a href="#" class="inline-flex items-center gap-3 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary rounded-md shrink-0">
+            <svg width="26" height="26" viewBox="0 0 200 200" fill="#8B4AE3" aria-hidden="true">
+              <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z"></path>
+              <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(90 100 100)"></path>
+              <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(180 100 100)"></path>
+              <path d="M 97 54 Q 87 40, 74 28 C 89 12, 111 12, 126 28 L 166 68 Q 154 81, 140 93 Q 111 82, 97 54 Z" transform="rotate(270 100 100)"></path>
+            </svg>
+            <span class="font-display font-semibold text-headline-md tracking-tight text-on-primary">Tessivra <span class="text-secondary font-medium">AI</span></span>
+          </a>
+
+          <!-- Footer Links (Right) -->
+          <nav class="flex flex-wrap items-center justify-center md:justify-end gap-6" aria-label="Footer">
+            <a href="#platform" class="font-label text-label-sm text-on-surface-variant hover:text-on-primary transition-colors">
+              <span data-design-text-token="label-sm">Platform</span>
+            </a>
+            <a href="#how-it-works" class="font-label text-label-sm text-on-surface-variant hover:text-on-primary transition-colors">
+              <span data-design-text-token="label-sm">How it works</span>
+            </a>
+            <a href="#security" class="font-label text-label-sm text-on-surface-variant hover:text-on-primary transition-colors">
+              <span data-design-text-token="label-sm">Security</span>
+            </a>
+            <a href="#privacy" class="font-label text-label-sm text-on-surface-variant hover:text-on-primary transition-colors">
+              <span data-design-text-token="label-sm">Privacy</span>
+            </a>
+            <a href="#terms" class="font-label text-label-sm text-on-surface-variant hover:text-on-primary transition-colors">
+              <span data-design-text-token="label-sm">Terms</span>
+            </a>
+          </nav>
+        </div>
+
+        <!-- Copyright Underneath in Muted Text -->
+        <p class="font-body text-body-md text-on-surface-variant/75 text-center md:text-left">
+          <span data-design-text-token="body-md">© 2027 Tessivra AI</span>
+        </p>
+      </div>
+    </footer>
+  </section>
+
+  <script>
+    (function () {
+      // 1. Centered violet thread from top edge (y = 0) down to the glowing dot above the headline
+      const root = document.getElementById('closing-root');
+      const threadLayer = document.getElementById('closing-thread-layer');
+      const dotEl = document.getElementById('terminal-dot');
+
+      function drawThread() {
+        if (!root || !threadLayer || !dotEl) return;
+        const rootRect = root.getBoundingClientRect();
+        const dotRect = dotEl.getBoundingClientRect();
+
+        const x = dotRect.left + dotRect.width * 0.5 - rootRect.left;
+        const y = dotRect.top + dotRect.height * 0.5 - rootRect.top;
+
+        threadLayer.innerHTML = '';
+
+        const glowLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        glowLine.setAttribute('x1', x.toFixed(1));
+        glowLine.setAttribute('y1', '0');
+        glowLine.setAttribute('x2', x.toFixed(1));
+        glowLine.setAttribute('y2', y.toFixed(1));
+        glowLine.setAttribute('stroke', '#8B4AE3');
+        glowLine.setAttribute('stroke-opacity', '0.26');
+        glowLine.setAttribute('stroke-width', '4.5');
+        threadLayer.appendChild(glowLine);
+
+        const mainLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        mainLine.setAttribute('x1', x.toFixed(1));
+        mainLine.setAttribute('y1', '0');
+        mainLine.setAttribute('x2', x.toFixed(1));
+        mainLine.setAttribute('y2', y.toFixed(1));
+        mainLine.setAttribute('stroke', 'url(#closing-thread-grad)');
+        mainLine.setAttribute('stroke-width', '1.5');
+        threadLayer.appendChild(mainLine);
+      }
+
+      // 2. Subtle silky violet light ribbons returning behind the headline
+      const canvas = document.getElementById('silk-ribbons-canvas');
+      const ctx = canvas ? canvas.getContext('2d') : null;
+      let cW = 1440;
+      let cH = 720;
+      let dpr = 1;
+
+      const ribbons = [
+        { yOff: 0.78, amp: 0.055, freq: 1.0, width: 92, alpha: 0.1, edgeAlpha: 0.18, edgeW: 1.0 },
+        { yOff: 0.68, amp: 0.045, freq: 1.15, width: 62, alpha: 0.075, edgeAlpha: 0.14, edgeW: 0.9 }
+      ];
+
+      function resizeCanvas() {
+        if (!canvas || !root) return;
+        const r = root.getBoundingClientRect();
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        cW = Math.max(320, r.width);
+        cH = Math.max(320, r.height);
+        canvas.width = Math.round(cW * dpr);
+        canvas.height = Math.round(cH * dpr);
+      }
+
+      function renderRibbons(timeSec) {
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, cW, cH);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        const steps = 64;
+        ribbons.forEach((cfg, idx) => {
+          const topPts = [];
+          const botPts = [];
+          for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const x = -cW * 0.08 + t * (cW * 1.16);
+            const baseY = cH * (cfg.yOff - t * 0.16);
+            const wave = Math.sin(t * Math.PI * 1.4 * cfg.freq + timeSec * 0.18 + idx) * (cH * cfg.amp);
+            const cy = baseY + wave;
+            const halfW = cfg.width * (0.45 + 0.55 * Math.sin(t * Math.PI));
+            topPts.push({ x, y: cy - halfW });
+            botPts.push({ x, y: cy + halfW });
+          }
+
+          const grad = ctx.createLinearGradient(0, cH * 0.72, cW, cH * 0.45);
+          grad.addColorStop(0, 'rgba(74, 29, 120, 0)');
+          grad.addColorStop(0.28, `rgba(139, 74, 227, ${cfg.alpha.toFixed(3)})`);
+          grad.addColorStop(0.5, `rgba(139, 74, 227, ${(cfg.alpha * 0.45).toFixed(3)})`);
+          grad.addColorStop(0.74, `rgba(194, 164, 244, ${(cfg.alpha * 0.85).toFixed(3)})`);
+          grad.addColorStop(1, 'rgba(74, 29, 120, 0)');
+
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(topPts[0].x, topPts[0].y);
+          for (let i = 1; i <= steps; i++) ctx.lineTo(topPts[i].x, topPts[i].y);
+          for (let i = steps; i >= 0; i--) ctx.lineTo(botPts[i].x, botPts[i].y);
+          ctx.closePath();
+          ctx.fill();
+
+          const edgeGrad = ctx.createLinearGradient(0, cH * 0.72, cW, cH * 0.45);
+          edgeGrad.addColorStop(0, 'rgba(74, 29, 120, 0)');
+          edgeGrad.addColorStop(0.26, `rgba(194, 164, 244, ${cfg.edgeAlpha.toFixed(3)})`);
+          edgeGrad.addColorStop(0.42, 'rgba(194, 164, 244, 0)');
+          edgeGrad.addColorStop(0.58, 'rgba(194, 164, 244, 0)');
+          edgeGrad.addColorStop(0.76, `rgba(240, 232, 255, ${(cfg.edgeAlpha * 0.65).toFixed(3)})`);
+          edgeGrad.addColorStop(1, 'rgba(194, 164, 244, 0)');
+
+          ctx.strokeStyle = edgeGrad;
+          ctx.lineWidth = cfg.edgeW;
+          ctx.beginPath();
+          ctx.moveTo(topPts[0].x, topPts[0].y);
+          for (let i = 1; i <= steps; i++) ctx.lineTo(topPts[i].x, topPts[i].y);
+          ctx.stroke();
+        });
+
+        ctx.restore();
+      }
+
+      function onResize() {
+        drawThread();
+        resizeCanvas();
+        renderRibbons(0);
+      }
+
+      onResize();
+      window.addEventListener('resize', onResize);
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(onResize);
+      }
+
+      const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!prefersReduced) {
+        let start = null;
+        function tick(ts) {
+          if (!start) start = ts;
+          renderRibbons((ts - start) * 0.001);
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      }
+    })();
+  </script>
+
+
+</body></html>

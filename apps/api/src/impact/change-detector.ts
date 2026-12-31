@@ -148,11 +148,26 @@ function compareMatchedPairDeterministic(
   const prevEv = toEvidenceSnapshots(prev);
   const nextEv = toEvidenceSnapshots(next);
 
+  // Identical source quotations must never produce false obligation or semantic changes
+  const prevQuoteKey = prevEv
+    .map((e) => e.verbatimQuote.trim().replace(/\s+/g, " "))
+    .filter(Boolean)
+    .sort()
+    .join(" | ");
+  const nextQuoteKey = nextEv
+    .map((e) => e.verbatimQuote.trim().replace(/\s+/g, " "))
+    .filter(Boolean)
+    .sort()
+    .join(" | ");
+  if (prevQuoteKey.length > 0 && prevQuoteKey === nextQuoteKey) {
+    return { status: "unchanged" };
+  }
+
   // 1. Duration comparison (primary business-rule quantitative signal)
-  if (prevSig.durations.length === 1 && nextSig.durations.length === 1) {
+  if (prevSig.durations.length >= 1 && nextSig.durations.length >= 1) {
     const pDur = prevSig.durations[0];
     const nDur = nextSig.durations[0];
-    if (pDur && nDur) {
+    if (pDur && nDur && prevSig.durations.length === 1 && nextSig.durations.length === 1) {
       if (Math.abs(pDur.normalizedDays - nDur.normalizedDays) > 0.001) {
         const direction = nDur.normalizedDays > pDur.normalizedDays ? "increased" : "decreased";
         const concept = nextSig.affectedConcept || prevSig.affectedConcept || "policy timeframe";

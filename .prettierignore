@@ -3,6 +3,9 @@ dist
 build
 coverage
 docs
+.agents
+design
+research
 apps/api/drizzle
 package-lock.json
 services/docling/.venv

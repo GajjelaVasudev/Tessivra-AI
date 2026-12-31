@@ -3,7 +3,12 @@ import { and, asc, desc, eq, inArray, isNotNull, ne, notInArray } from "drizzle-
 import type { AiErrorCategory, UsageTelemetryDraft } from "../ai/gemini-extractor.js";
 import type { GeminiMode } from "../config/env.js";
 import type { DetectedClaimChange } from "../impact/change-detector.js";
-import type { CandidateDocumentClaims, DetectedImpactFinding } from "../impact/impact-analyzer.js";
+import type {
+  CandidateDocumentClaims,
+  DetectedImpactFinding,
+  DocumentSourceProvenance,
+  ImpactKnowledgeGraphContext,
+} from "../impact/impact-analyzer.js";
 import { AppError } from "../middleware/error-handler.js";
 import type { AppDatabase } from "./client.js";
 import { type ClaimDetailRecord, DrizzleExtractionRepository } from "./extraction-repository.js";
@@ -13,16 +18,33 @@ import {
   claimChanges,
   claims,
   documents,
+  externalResourceMappings,
   impactFindings,
   impactReviewDecisions,
+  integrationConnections,
+  knowledgeEntities,
+  knowledgeRelationships,
   type ChangeAnalysisRow,
   type ClaimChangeRow,
   type ClaimReviewStatus,
   type DocumentRow,
+  type ImpactCategory,
   type ImpactClassification,
   type ImpactFindingRow,
+  type ImpactRelationshipType,
   type ImpactReviewDecisionRow,
+  type ImpactSeverityLevel,
 } from "./schema.js";
+
+export interface ImpactFindingsFilter {
+  organizationId?: string;
+  documentId?: string;
+  impactCategory?: ImpactCategory;
+  classification?: ImpactClassification;
+  relationshipType?: ImpactRelationshipType;
+  severity?: ImpactSeverityLevel;
+  reviewStatus?: ClaimReviewStatus;
+}
 
 export interface RequestComparisonResult {
   alreadyUpToDate: boolean;
@@ -35,9 +57,12 @@ export type ClaimAnalysisRunResult =
       analysis: ChangeAnalysisRow;
       previousDocument: DocumentRow;
       newDocument: DocumentRow;
+      previousSource?: DocumentSourceProvenance;
+      newSource?: DocumentSourceProvenance;
       previousClaims: ClaimDetailRecord[];
       newClaims: ClaimDetailRecord[];
       candidateDocuments: CandidateDocumentClaims[];
+      knowledgeGraph?: ImpactKnowledgeGraphContext;
     }
   | {
       claimed: false;
@@ -48,6 +73,7 @@ export interface ImpactFindingDetailRecord {
   finding: ImpactFindingRow;
   affectedDocumentFilename: string;
   affectedClaimStatement: string | null;
+  affectedSource?: DocumentSourceProvenance;
   decisions: ImpactReviewDecisionRow[];
 }
 
@@ -57,6 +83,8 @@ export interface ChangeAnalysisDetailRecord {
   newDocumentFilename: string;
   previousVersionNumber: number;
   newVersionNumber: number;
+  previousSource?: DocumentSourceProvenance;
+  newSource?: DocumentSourceProvenance;
   changes: ClaimChangeRow[];
   findings: ImpactFindingDetailRecord[];
 }
@@ -108,19 +136,34 @@ export interface ChangeAnalysisRepository {
     errorMessage: string;
     usageRecords: UsageTelemetryDraft[];
   }): Promise<void>;
-  listAnalyses(filter?: { logicalDocumentId?: string }): Promise<ChangeAnalysisDetailRecord[]>;
-  getAnalysisById(analysisId: string): Promise<ChangeAnalysisDetailRecord | null>;
+  listAnalyses(filter?: {
+    logicalDocumentId?: string;
+    organizationId?: string;
+  }): Promise<ChangeAnalysisDetailRecord[]>;
+  getAnalysisById(
+    analysisId: string,
+    organizationId?: string,
+  ): Promise<ChangeAnalysisDetailRecord | null>;
   listFindings(
     analysisId: string,
-    filter?: { classification?: ImpactClassification; reviewStatus?: ClaimReviewStatus },
+    filter?: ImpactFindingsFilter,
   ): Promise<ImpactFindingDetailRecord[]>;
+  listAllFindings?(
+    filter?: ImpactFindingsFilter & { analysisId?: string; limit?: number; offset?: number },
+  ): Promise<{ items: ImpactFindingDetailRecord[]; total: number }>;
   decideFindingReview(input: {
     findingId: string;
     newStatus: "approved" | "rejected";
     reviewerIdentity: string;
     decisionNote?: string;
+    idempotencyKey?: string;
+    expectedVersion?: number;
+    organizationId?: string;
   }): Promise<ImpactFindingDetailRecord | null>;
-  getFindingDecisions(findingId: string): Promise<ImpactReviewDecisionRow[] | null>;
+  getFindingDecisions(
+    findingId: string,
+    organizationId?: string,
+  ): Promise<ImpactReviewDecisionRow[] | null>;
 }
 
 export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository {
@@ -164,6 +207,13 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       }
       if (!newDoc) {
         throw new AppError(404, "NEW_DOCUMENT_NOT_FOUND", "New document version not found");
+      }
+      if (prevDoc.organizationId !== newDoc.organizationId) {
+        throw new AppError(
+          409,
+          "CROSS_ORG_COMPARISON_FORBIDDEN",
+          "Documents must belong to the same organization before comparison",
+        );
       }
       if (prevDoc.status === "archived" || newDoc.status === "archived") {
         throw new AppError(409, "DOCUMENT_ARCHIVED", "Archived documents cannot be compared");
@@ -233,6 +283,7 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       const inserted = await tx
         .insert(changeAnalyses)
         .values({
+          organizationId: newDoc.organizationId,
           logicalDocumentId,
           previousDocumentId: prevDoc.id,
           newDocumentId: newDoc.id,
@@ -340,26 +391,42 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       return { claimed: false, reason: claimed.reason };
     }
 
-    const [previousClaims, newClaims, otherDocs] = await Promise.all([
-      this.extractionRepo.listClaims({
-        documentId: claimed.prevDoc.id,
-        includeHistorical: true,
-      }),
-      this.extractionRepo.listClaims({
-        documentId: claimed.newDoc.id,
-        includeHistorical: true,
-      }),
-      this.db
-        .select()
-        .from(documents)
-        .where(
-          and(
-            notInArray(documents.id, [claimed.prevDoc.id, claimed.newDoc.id]),
-            ne(documents.status, "archived"),
-            isNotNull(documents.activeExtractionRunId),
+    const [previousClaims, newClaims, otherDocs, orgEntities, orgRelationships] = await Promise.all(
+      [
+        this.extractionRepo.listClaims({
+          documentId: claimed.prevDoc.id,
+          includeHistorical: true,
+        }),
+        this.extractionRepo.listClaims({
+          documentId: claimed.newDoc.id,
+          includeHistorical: true,
+        }),
+        this.db
+          .select()
+          .from(documents)
+          .where(
+            and(
+              eq(documents.organizationId, claimed.newDoc.organizationId),
+              notInArray(documents.id, [claimed.prevDoc.id, claimed.newDoc.id]),
+              ne(documents.status, "archived"),
+              isNotNull(documents.activeExtractionRunId),
+            ),
           ),
-        ),
-    ]);
+        this.db
+          .select()
+          .from(knowledgeEntities)
+          .where(eq(knowledgeEntities.organizationId, claimed.newDoc.organizationId)),
+        this.db
+          .select()
+          .from(knowledgeRelationships)
+          .where(
+            and(
+              eq(knowledgeRelationships.organizationId, claimed.newDoc.organizationId),
+              ne(knowledgeRelationships.status, "rejected"),
+            ),
+          ),
+      ],
+    );
 
     const scopedPrevClaims = previousClaims.filter(
       (c) => c.claim.extractionRunId === claimed.analysis.previousExtractionRunId,
@@ -378,27 +445,51 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       (doc) => !doc.logicalDocumentId || !ignoredLogicalIds.has(doc.logicalDocumentId),
     );
 
+    const provenanceByDocId = await this.loadSourceProvenanceMap(
+      claimed.newDoc.organizationId,
+      [claimed.prevDoc, claimed.newDoc, ...activeOtherDocs].map((d) => ({
+        id: d.id,
+        logicalDocumentId: d.logicalDocumentId,
+      })),
+    );
+
+    const liveCandidateDocs = activeOtherDocs.filter((doc) => {
+      const prov = provenanceByDocId.get(doc.id);
+      return !prov || (prov.syncState !== "deleted" && prov.syncState !== "access_lost");
+    });
+
     const candidateDocuments: CandidateDocumentClaims[] = await Promise.all(
-      activeOtherDocs.map(async (doc) => {
+      liveCandidateDocs.map(async (doc) => {
         const claimsForDoc = await this.extractionRepo.listClaims({
           documentId: doc.id,
           includeHistorical: false,
         });
+        const sourceProvenance = provenanceByDocId.get(doc.id);
         return {
           document: doc,
           claims: claimsForDoc.filter((c) => c.claim.extractionRunId === doc.activeExtractionRunId),
+          ...(sourceProvenance ? { sourceProvenance } : {}),
         };
       }),
     );
+
+    const previousSource = provenanceByDocId.get(claimed.prevDoc.id);
+    const newSource = provenanceByDocId.get(claimed.newDoc.id);
 
     return {
       claimed: true,
       analysis: claimed.analysis,
       previousDocument: claimed.prevDoc,
       newDocument: claimed.newDoc,
+      ...(previousSource ? { previousSource } : {}),
+      ...(newSource ? { newSource } : {}),
       previousClaims: scopedPrevClaims,
       newClaims: scopedNewClaims,
       candidateDocuments,
+      knowledgeGraph: {
+        entities: orgEntities,
+        relationships: orgRelationships,
+      },
     };
   }
 
@@ -502,27 +593,77 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
         }
       }
 
+      // Look up any prior finding versions for the same logical document & affected claim so version lineage is preserved
+      const priorFindingByAffectedKey = new Map<string, { id: string; findingVersion: number }>();
+      if (analysis.logicalDocumentId) {
+        const priorRows = await tx
+          .select({
+            id: impactFindings.id,
+            affectedDocumentId: impactFindings.affectedDocumentId,
+            affectedClaimId: impactFindings.affectedClaimId,
+            findingVersion: impactFindings.findingVersion,
+          })
+          .from(impactFindings)
+          .innerJoin(changeAnalyses, eq(changeAnalyses.id, impactFindings.analysisId))
+          .where(
+            and(
+              eq(changeAnalyses.logicalDocumentId, analysis.logicalDocumentId),
+              ne(changeAnalyses.id, analysis.id),
+            ),
+          )
+          .orderBy(desc(impactFindings.findingVersion), desc(impactFindings.createdAt));
+
+        for (const row of priorRows) {
+          const key = `${row.affectedDocumentId}:${row.affectedClaimId}`;
+          if (!priorFindingByAffectedKey.has(key)) {
+            priorFindingByAffectedKey.set(key, {
+              id: row.id,
+              findingVersion: row.findingVersion,
+            });
+          }
+        }
+      }
+
       for (const finding of input.findings) {
         const claimChangeId = changeIdByFingerprint.get(finding.claimChangeFingerprint);
         if (!claimChangeId) continue;
 
+        const prior = priorFindingByAffectedKey.get(
+          `${finding.affectedDocumentId}:${finding.affectedClaimId}`,
+        );
+
         await tx
           .insert(impactFindings)
           .values({
+            organizationId: analysis.organizationId,
             analysisId: analysis.id,
             claimChangeId,
+            changedClaimId: finding.changedClaimId,
             affectedDocumentId: finding.affectedDocumentId,
             affectedClaimId: finding.affectedClaimId,
             impactClassification: finding.impactClassification,
+            impactCategory: finding.impactCategory,
+            relationshipType: finding.relationshipType,
+            relationshipExplanation: finding.relationshipExplanation,
+            previousRuleSummary: finding.previousRuleSummary,
+            revisedRuleSummary: finding.revisedRuleSummary,
             affectedTeams: finding.affectedTeams,
             affectedProcesses: finding.affectedProcesses,
+            matchedEntityIds: finding.matchedEntityIds,
             reason: finding.reason,
             recommendedAction: finding.recommendedAction,
             previousPolicyEvidence: finding.previousPolicyEvidence,
             updatedPolicyEvidence: finding.updatedPolicyEvidence,
             affectedDocumentEvidence: finding.affectedDocumentEvidence,
             confidence: finding.confidence,
+            confidenceRationale: finding.confidenceRationale,
+            confidenceFactors: finding.confidenceFactors,
+            severity: finding.severity,
+            severityRationale: finding.severityRationale,
             findingFingerprint: finding.findingFingerprint,
+            findingVersion: prior ? prior.findingVersion + 1 : 1,
+            previousFindingId: prior?.id ?? null,
+            version: 1,
             reviewStatus: "proposed",
           })
           .onConflictDoNothing({
@@ -631,28 +772,44 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
 
   async listAnalyses(filter?: {
     logicalDocumentId?: string;
+    organizationId?: string;
   }): Promise<ChangeAnalysisDetailRecord[]> {
-    const rows = filter?.logicalDocumentId
-      ? await this.db
-          .select()
-          .from(changeAnalyses)
-          .where(eq(changeAnalyses.logicalDocumentId, filter.logicalDocumentId))
-          .orderBy(desc(changeAnalyses.createdAt))
-          .limit(30)
-      : await this.db
-          .select()
-          .from(changeAnalyses)
-          .orderBy(desc(changeAnalyses.createdAt))
-          .limit(30);
+    const conditions = [];
+    if (filter?.organizationId) {
+      conditions.push(eq(changeAnalyses.organizationId, filter.organizationId));
+    }
+    if (filter?.logicalDocumentId) {
+      conditions.push(eq(changeAnalyses.logicalDocumentId, filter.logicalDocumentId));
+    }
+    const rows =
+      conditions.length > 0
+        ? await this.db
+            .select()
+            .from(changeAnalyses)
+            .where(and(...conditions))
+            .orderBy(desc(changeAnalyses.createdAt))
+            .limit(30)
+        : await this.db
+            .select()
+            .from(changeAnalyses)
+            .orderBy(desc(changeAnalyses.createdAt))
+            .limit(30);
 
     return this.hydrateAnalyses(rows);
   }
 
-  async getAnalysisById(analysisId: string): Promise<ChangeAnalysisDetailRecord | null> {
+  async getAnalysisById(
+    analysisId: string,
+    organizationId?: string,
+  ): Promise<ChangeAnalysisDetailRecord | null> {
+    const conditions = [eq(changeAnalyses.id, analysisId)];
+    if (organizationId) {
+      conditions.push(eq(changeAnalyses.organizationId, organizationId));
+    }
     const rows = await this.db
       .select()
       .from(changeAnalyses)
-      .where(eq(changeAnalyses.id, analysisId))
+      .where(and(...conditions))
       .limit(1);
 
     const row = rows[0];
@@ -661,18 +818,40 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
     return hydrated[0] ?? null;
   }
 
-  async listFindings(
-    analysisId: string,
-    filter?: { classification?: ImpactClassification; reviewStatus?: ClaimReviewStatus },
-  ): Promise<ImpactFindingDetailRecord[]> {
-    const conditions = [eq(impactFindings.analysisId, analysisId)];
+  private buildFindingConditions(filter?: ImpactFindingsFilter & { analysisId?: string }) {
+    const conditions = [];
+    if (filter?.organizationId) {
+      conditions.push(eq(impactFindings.organizationId, filter.organizationId));
+    }
+    if (filter?.analysisId) {
+      conditions.push(eq(impactFindings.analysisId, filter.analysisId));
+    }
+    if (filter?.documentId) {
+      conditions.push(eq(impactFindings.affectedDocumentId, filter.documentId));
+    }
+    if (filter?.impactCategory) {
+      conditions.push(eq(impactFindings.impactCategory, filter.impactCategory));
+    }
     if (filter?.classification) {
       conditions.push(eq(impactFindings.impactClassification, filter.classification));
+    }
+    if (filter?.relationshipType) {
+      conditions.push(eq(impactFindings.relationshipType, filter.relationshipType));
+    }
+    if (filter?.severity) {
+      conditions.push(eq(impactFindings.severity, filter.severity));
     }
     if (filter?.reviewStatus) {
       conditions.push(eq(impactFindings.reviewStatus, filter.reviewStatus));
     }
+    return conditions;
+  }
 
+  async listFindings(
+    analysisId: string,
+    filter?: ImpactFindingsFilter,
+  ): Promise<ImpactFindingDetailRecord[]> {
+    const conditions = this.buildFindingConditions({ ...filter, analysisId });
     const rows = await this.db
       .select()
       .from(impactFindings)
@@ -682,11 +861,38 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
     return this.hydrateFindings(rows);
   }
 
+  async listAllFindings(
+    filter?: ImpactFindingsFilter & { analysisId?: string; limit?: number; offset?: number },
+  ): Promise<{ items: ImpactFindingDetailRecord[]; total: number }> {
+    const conditions = this.buildFindingConditions(filter);
+    const limit = Math.max(1, Math.min(100, filter?.limit ?? 50));
+    const offset = Math.max(0, filter?.offset ?? 0);
+
+    const whereExpr = conditions.length > 0 ? and(...conditions) : undefined;
+    const allMatching = whereExpr
+      ? await this.db
+          .select()
+          .from(impactFindings)
+          .where(whereExpr)
+          .orderBy(desc(impactFindings.createdAt))
+      : await this.db.select().from(impactFindings).orderBy(desc(impactFindings.createdAt));
+
+    const total = allMatching.length;
+    const sliced = allMatching.slice(offset, offset + limit);
+    return {
+      items: await this.hydrateFindings(sliced),
+      total,
+    };
+  }
+
   async decideFindingReview(input: {
     findingId: string;
     newStatus: "approved" | "rejected";
     reviewerIdentity: string;
     decisionNote?: string;
+    idempotencyKey?: string;
+    expectedVersion?: number;
+    organizationId?: string;
   }): Promise<ImpactFindingDetailRecord | null> {
     const updatedRow = await this.db.transaction(async (tx) => {
       const existingRows = await tx
@@ -700,6 +906,41 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       if (!existing) {
         return null;
       }
+      if (input.organizationId && existing.organizationId !== input.organizationId) {
+        return null;
+      }
+
+      if (input.idempotencyKey) {
+        const existingIdemp = await tx
+          .select({ id: impactReviewDecisions.id })
+          .from(impactReviewDecisions)
+          .where(
+            and(
+              eq(impactReviewDecisions.findingId, existing.id),
+              eq(impactReviewDecisions.idempotencyKey, input.idempotencyKey),
+            ),
+          )
+          .limit(1);
+        if (existingIdemp.length > 0) {
+          return existing;
+        }
+      }
+
+      if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
+        throw new AppError(
+          409,
+          "FINDING_VERSION_CONFLICT",
+          "Impact finding was modified concurrently by another review; reload and retry.",
+        );
+      }
+
+      if (existing.reviewStatus === input.newStatus) {
+        throw new AppError(
+          409,
+          "DUPLICATE_REVIEW_DECISION",
+          `Impact finding is already ${existing.reviewStatus}.`,
+        );
+      }
 
       const now = new Date();
       const updated = await tx
@@ -708,18 +949,28 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
           reviewStatus: input.newStatus,
           reviewedBy: input.reviewerIdentity,
           reviewedAt: now,
+          version: existing.version + 1,
           updatedAt: now,
         })
         .where(eq(impactFindings.id, existing.id))
         .returning();
 
       await tx.insert(impactReviewDecisions).values({
+        organizationId: existing.organizationId,
         analysisId: existing.analysisId,
         findingId: existing.id,
+        action: input.newStatus === "approved" ? "approve" : "reject",
         previousStatus: existing.reviewStatus,
         newStatus: input.newStatus,
         decisionNote: input.decisionNote ?? null,
         reviewerIdentity: input.reviewerIdentity,
+        findingVersion: existing.findingVersion,
+        evidenceSnapshot: {
+          previousPolicyEvidence: existing.previousPolicyEvidence,
+          updatedPolicyEvidence: existing.updatedPolicyEvidence,
+          affectedDocumentEvidence: existing.affectedDocumentEvidence,
+        },
+        idempotencyKey: input.idempotencyKey ?? null,
       });
 
       return updated[0] ?? existing;
@@ -730,11 +981,18 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
     return hydrated[0] ?? null;
   }
 
-  async getFindingDecisions(findingId: string): Promise<ImpactReviewDecisionRow[] | null> {
+  async getFindingDecisions(
+    findingId: string,
+    organizationId?: string,
+  ): Promise<ImpactReviewDecisionRow[] | null> {
+    const conditions = [eq(impactFindings.id, findingId)];
+    if (organizationId) {
+      conditions.push(eq(impactFindings.organizationId, organizationId));
+    }
     const exists = await this.db
       .select({ id: impactFindings.id })
       .from(impactFindings)
-      .where(eq(impactFindings.id, findingId))
+      .where(and(...conditions))
       .limit(1);
     if (exists.length === 0) return null;
 
@@ -755,6 +1013,8 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
       this.db
         .select({
           id: documents.id,
+          organizationId: documents.organizationId,
+          logicalDocumentId: documents.logicalDocumentId,
           filename: documents.filename,
           versionNumber: documents.versionNumber,
         })
@@ -771,6 +1031,14 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
         .where(inArray(impactFindings.analysisId, analysisIds))
         .orderBy(asc(impactFindings.createdAt)),
     ]);
+
+    const orgId = rows[0]?.organizationId ?? docRows[0]?.organizationId;
+    const provenanceByDocId = orgId
+      ? await this.loadSourceProvenanceMap(
+          orgId,
+          docRows.map((d) => ({ id: d.id, logicalDocumentId: d.logicalDocumentId })),
+        )
+      : new Map<string, DocumentSourceProvenance>();
 
     const docInfo = new Map(docRows.map((d) => [d.id, d]));
     const hydratedFindings = await this.hydrateFindings(findingRows);
@@ -792,12 +1060,16 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
     return rows.map((analysis) => {
       const prevDoc = docInfo.get(analysis.previousDocumentId);
       const newDoc = docInfo.get(analysis.newDocumentId);
+      const previousSource = provenanceByDocId.get(analysis.previousDocumentId);
+      const newSource = provenanceByDocId.get(analysis.newDocumentId);
       return {
         analysis,
         previousDocumentFilename: prevDoc?.filename ?? "Previous Policy",
         newDocumentFilename: newDoc?.filename ?? "Updated Policy",
         previousVersionNumber: prevDoc?.versionNumber ?? 1,
         newVersionNumber: newDoc?.versionNumber ?? 2,
+        ...(previousSource ? { previousSource } : {}),
+        ...(newSource ? { newSource } : {}),
         changes: changesByAnalysis.get(analysis.id) ?? [],
         findings: findingsByAnalysis.get(analysis.id) ?? [],
       };
@@ -814,7 +1086,12 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
 
     const [docRows, decisionRows] = await Promise.all([
       this.db
-        .select({ id: documents.id, filename: documents.filename })
+        .select({
+          id: documents.id,
+          organizationId: documents.organizationId,
+          logicalDocumentId: documents.logicalDocumentId,
+          filename: documents.filename,
+        })
         .from(documents)
         .where(inArray(documents.id, docIds)),
       this.db
@@ -823,6 +1100,14 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
         .where(inArray(impactReviewDecisions.findingId, findingIds))
         .orderBy(desc(impactReviewDecisions.createdAt)),
     ]);
+
+    const orgId = findingRows[0]?.organizationId ?? docRows[0]?.organizationId;
+    const provenanceByDocId = orgId
+      ? await this.loadSourceProvenanceMap(
+          orgId,
+          docRows.map((d) => ({ id: d.id, logicalDocumentId: d.logicalDocumentId })),
+        )
+      : new Map<string, DocumentSourceProvenance>();
 
     const docNameMap = new Map(docRows.map((d) => [d.id, d.filename]));
     const decisionsByFinding = new Map<string, ImpactReviewDecisionRow[]>();
@@ -842,11 +1127,128 @@ export class DrizzleChangeAnalysisRepository implements ChangeAnalysisRepository
         : [];
     const claimStatementById = new Map(claimRows.map((c) => [c.id, c.claimStatement]));
 
-    return findingRows.map((finding) => ({
-      finding,
-      affectedDocumentFilename: docNameMap.get(finding.affectedDocumentId) ?? "Unknown Document",
-      affectedClaimStatement: claimStatementById.get(finding.affectedClaimId) ?? null,
-      decisions: decisionsByFinding.get(finding.id) ?? [],
-    }));
+    return findingRows.map((finding) => {
+      const affectedSource = provenanceByDocId.get(finding.affectedDocumentId);
+      return {
+        finding,
+        affectedDocumentFilename: docNameMap.get(finding.affectedDocumentId) ?? "Unknown Document",
+        affectedClaimStatement: claimStatementById.get(finding.affectedClaimId) ?? null,
+        ...(affectedSource ? { affectedSource } : {}),
+        decisions: decisionsByFinding.get(finding.id) ?? [],
+      };
+    });
+  }
+
+  private async loadSourceProvenanceMap(
+    organizationId: string,
+    docs: Array<{ id: string; logicalDocumentId: string | null }>,
+  ): Promise<Map<string, DocumentSourceProvenance>> {
+    const out = new Map<string, DocumentSourceProvenance>();
+    if (docs.length === 0) return out;
+
+    const docIdSet = new Set(docs.map((d) => d.id));
+    const logicalIdList = [
+      ...new Set(docs.map((d) => d.logicalDocumentId).filter((id): id is string => Boolean(id))),
+    ];
+
+    const mappingRows = await this.db
+      .select({
+        mapping: externalResourceMappings,
+        connectorType: integrationConnections.connectorType,
+        connectionName: integrationConnections.connectionName,
+      })
+      .from(externalResourceMappings)
+      .innerJoin(
+        integrationConnections,
+        eq(externalResourceMappings.connectionId, integrationConnections.id),
+      )
+      .where(
+        and(
+          eq(externalResourceMappings.organizationId, organizationId),
+          logicalIdList.length > 0
+            ? inArray(externalResourceMappings.logicalDocumentId, logicalIdList)
+            : inArray(externalResourceMappings.documentId, [...docIdSet]),
+        ),
+      );
+
+    // Fallback query matching direct documentId links not carrying logicalDocumentId matches
+    const directRows =
+      logicalIdList.length > 0 && docIdSet.size > 0
+        ? await this.db
+            .select({
+              mapping: externalResourceMappings,
+              connectorType: integrationConnections.connectorType,
+              connectionName: integrationConnections.connectionName,
+            })
+            .from(externalResourceMappings)
+            .innerJoin(
+              integrationConnections,
+              eq(externalResourceMappings.connectionId, integrationConnections.id),
+            )
+            .where(
+              and(
+                eq(externalResourceMappings.organizationId, organizationId),
+                inArray(externalResourceMappings.documentId, [...docIdSet]),
+              ),
+            )
+        : [];
+
+    const byDocId = new Map<string, (typeof mappingRows)[number]>();
+    const byLogicalId = new Map<string, (typeof mappingRows)[number]>();
+    for (const row of [...mappingRows, ...directRows]) {
+      if (row.mapping.documentId) byDocId.set(row.mapping.documentId, row);
+      if (row.mapping.logicalDocumentId) byLogicalId.set(row.mapping.logicalDocumentId, row);
+    }
+
+    for (const doc of docs) {
+      const matched =
+        byDocId.get(doc.id) ??
+        (doc.logicalDocumentId ? byLogicalId.get(doc.logicalDocumentId) : undefined);
+      if (!matched) {
+        out.set(doc.id, {
+          sourceKind: "upload",
+          connectorType: null,
+          connectionName: null,
+          externalResourceId: null,
+          externalResourceType: null,
+          canonicalUri: null,
+          commitSha: null,
+          syncState: null,
+          statusClassification: null,
+        });
+        continue;
+      }
+
+      const meta = matched.mapping.metadataJson;
+      const sourceKind =
+        matched.connectorType === "github"
+          ? "github"
+          : matched.connectorType === "google_drive"
+            ? "google_drive"
+            : "upload";
+      const canonicalUri =
+        typeof meta.canonicalUri === "string"
+          ? meta.canonicalUri
+          : typeof meta.htmlUrl === "string"
+            ? meta.htmlUrl
+            : null;
+      const commitSha = typeof meta.commitSha === "string" ? meta.commitSha : null;
+      const statusClassification =
+        typeof meta.statusClassification === "string" ? meta.statusClassification : null;
+
+      out.set(doc.id, {
+        sourceKind,
+        connectorType: matched.connectorType,
+        connectionName: matched.connectionName,
+        externalResourceId: matched.mapping.externalResourceId,
+        externalResourceType: matched.mapping.externalResourceType,
+        canonicalUri,
+        commitSha,
+        syncState: matched.mapping.syncState,
+        statusClassification,
+      });
+    }
+
+    return out;
   }
 }

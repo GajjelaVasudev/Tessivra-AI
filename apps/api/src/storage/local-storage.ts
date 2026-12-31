@@ -3,7 +3,7 @@ import path from "node:path";
 import { AppError } from "../middleware/error-handler.js";
 
 const SAFE_STORAGE_KEY_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|docx|txt)$/i;
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|docx|doc|txt|csv|md)$/i;
 
 export interface DocumentStorage {
   put(storageKey: string, content: Buffer): Promise<void>;

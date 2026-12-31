@@ -176,7 +176,8 @@ const CANONICAL_ENTITY_RULES: CanonicalEntityRule[] = [
   },
   // Processes
   {
-    pattern: /\brefunds?\b|\breturns?\b|\breimburse(?:ment)?\b/i,
+    pattern:
+      /\brefunds?\b|\breimburse(?:ment)?\b|\b(?:customer|free|product|item|merchandise|order|purchase|store)\s+returns?\b|\breturns?\s+(?:policy|window|period|eligibility|request|process|faq|sop)\b/i,
     entityType: "process",
     canonicalName: "Refund Processing",
     aliases: ["Refunds", "Returns", "Refund Eligibility"],

@@ -1,7 +1,11 @@
 import crypto from "node:crypto";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
-import { GeminiKnowledgeExtractor, type KnowledgeExtractor } from "../ai/gemini-extractor.js";
+import {
+  GeminiKnowledgeExtractor,
+  selectBetterDocumentClassification,
+  type KnowledgeExtractor,
+} from "../ai/gemini-extractor.js";
 import { computeEstimatedCostUsd, parseCustomModelPricing } from "../ai/gemini-pricing.js";
 import { createApp } from "../app.js";
 import { parseEnv } from "../config/env.js";
@@ -262,6 +266,7 @@ class InMemoryExtractionRepo implements ExtractionRepository {
         documentId: input.documentId,
         extractionRunId: run.id,
         changeAnalysisId: null,
+        remediationProposalId: null,
         ...rec,
         createdAt: now,
       });
@@ -371,6 +376,7 @@ class InMemoryExtractionRepo implements ExtractionRepository {
         documentId: input.documentId,
         extractionRunId: input.runId,
         changeAnalysisId: null,
+        remediationProposalId: null,
         ...rec,
         createdAt: new Date(),
       });
@@ -403,6 +409,7 @@ class InMemoryExtractionRepo implements ExtractionRepository {
         documentId: input.documentId,
         extractionRunId: input.runId,
         changeAnalysisId: null,
+        remediationProposalId: null,
         ...rec,
         createdAt: new Date(),
       });
@@ -850,6 +857,7 @@ describe("Gemini extraction configuration, pricing, evidence gate, modes, and AP
       getDocumentById: vi.fn().mockResolvedValue({ id: seeded.document.id }),
     } as unknown as DocumentService;
 
+    let currentReviewer = "Alice <alice@tessivra.local>";
     const app = createApp({
       env: { CORS_ORIGIN: "http://localhost:5173" },
       checkDatabase: () =>
@@ -857,6 +865,17 @@ describe("Gemini extraction configuration, pricing, evidence gate, modes, and AP
           connected: true,
           latencyMs: 1,
           pgvector: { installed: true, version: "0.8.7" },
+        }),
+      authResolver: () =>
+        Promise.resolve({
+          userId: "user-extract-test",
+          userEmail: "alice@tessivra.local",
+          userName: "Alice",
+          organizationId: "default",
+          organizationName: "Test Org",
+          organizationSlug: "test-org",
+          role: "reviewer",
+          reviewerIdentity: currentReviewer,
         }),
       documentService: fakeDocService,
       extractionService,
@@ -888,21 +907,23 @@ describe("Gemini extraction configuration, pricing, evidence gate, modes, and AP
       (evRes.body as { evidence: Array<{ verbatimQuote: string }> }).evidence[0]?.verbatimQuote,
     ).toContain("within 7 calendar days");
 
+    // Caller-supplied reviewer strings must NEVER override authenticated reviewerIdentity
     const approveRes = await request(app)
       .post(`/api/claims/${firstClaim.id}/approve`)
-      .send({ reviewer: "alice@tessivra.local", note: "Verified against source PDF" });
+      .send({ reviewer: "spoofed@evil.com", note: "Verified against source PDF" });
     expect(approveRes.status).toBe(200);
     expect(approveRes.body).toMatchObject({
       claim: {
         id: firstClaim.id,
         reviewStatus: "approved",
-        reviewedBy: "alice@tessivra.local",
+        reviewedBy: "Alice <alice@tessivra.local>",
       },
     });
 
+    currentReviewer = "Bob <bob@tessivra.local>";
     const rejectRes = await request(app)
       .post(`/api/claims/${firstClaim.id}/reject`)
-      .send({ reviewer: "bob@tessivra.local", note: "Superseded draft" });
+      .send({ note: "Superseded draft" });
     expect(rejectRes.status).toBe(200);
     expect(
       (rejectRes.body as { claim: { decisions: Array<unknown>; reviewStatus: string } }).claim
@@ -914,5 +935,268 @@ describe("Gemini extraction configuration, pricing, evidence gate, modes, and AP
     expect(statusRes.body).toMatchObject({
       config: { mode: "mock", modelName: "gemini-2.5-flash", apiKeyConfigured: false },
     });
+  });
+
+  it("selects specific SOP classification over metadata-only other_unknown batches and falls back to deterministic classification when needed", async () => {
+    // 1. Direct helper checks: specificity > claim presence > confidence tiebreaker
+    const metaUnknown = {
+      classification: {
+        documentCategory: "other_unknown" as const,
+        displayLabel: "Other / Unknown",
+        confidence: 1.0,
+        reasoning: "Only synthetic test headers",
+        evidence: [],
+      },
+      extractedClaimsCount: 0,
+    };
+    const sopLow = {
+      classification: {
+        documentCategory: "sop_procedure" as const,
+        displayLabel: "SOP / Procedure",
+        confidence: 0.9,
+        reasoning: "Step-by-step SOP",
+        evidence: [],
+      },
+      extractedClaimsCount: 0,
+    };
+    const sopWithClaims = {
+      classification: {
+        documentCategory: "sop_procedure" as const,
+        displayLabel: "SOP / Procedure",
+        confidence: 0.85,
+        reasoning: "SOP with claims",
+        evidence: [],
+      },
+      extractedClaimsCount: 3,
+    };
+    const sopHigherConf = {
+      classification: {
+        documentCategory: "sop_procedure" as const,
+        displayLabel: "SOP / Procedure",
+        confidence: 0.96,
+        reasoning: "SOP higher confidence",
+        evidence: [],
+      },
+      extractedClaimsCount: 2,
+    };
+
+    expect(
+      selectBetterDocumentClassification(metaUnknown, sopLow).classification.documentCategory,
+    ).toBe("sop_procedure");
+    expect(
+      selectBetterDocumentClassification(sopLow, metaUnknown).classification.documentCategory,
+    ).toBe("sop_procedure");
+    expect(selectBetterDocumentClassification(sopLow, sopWithClaims).extractedClaimsCount).toBe(3);
+    expect(
+      selectBetterDocumentClassification(sopWithClaims, sopHigherConf).classification.confidence,
+    ).toBe(0.96);
+
+    // 2. Multi-batch live extraction: Batch 0 returns other_unknown@1.0 (0 claims), Batch 1 returns sop_procedure@0.95 (with claims)
+    const docId = crypto.randomUUID();
+    const parseAttemptId = crypto.randomUUID();
+    const s0 = makeSection({
+      documentId: docId,
+      parseAttemptId,
+      ordinal: 0,
+      heading: "Support Standard Operating Procedure",
+      content: "TESSIVRA SANDBOX - SYNTHETIC TEST DATA. ".repeat(45),
+    });
+    const s1 = makeSection({
+      documentId: docId,
+      parseAttemptId,
+      ordinal: 1,
+      heading: "Step 1 — Verify Request",
+      content:
+        "Support agents must confirm customer identity and check the 7 calendar day refund window. ".repeat(
+          25,
+        ),
+    });
+
+    let callIndex = 0;
+    const multiBatchExtractor = new GeminiKnowledgeExtractor({
+      mode: "live",
+      apiKey: "fake-live-key-for-test-only",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxInputTokens: 2100,
+      maxOutputTokens: 1024,
+      sdkClientFactory: () => ({
+        models: {
+          generateContent: () => {
+            const idx = callIndex++;
+            if (idx === 0) {
+              return Promise.resolve({
+                text: JSON.stringify({
+                  documentClassification: {
+                    documentCategory: "other_unknown",
+                    confidence: 1.0,
+                    reasoning: "Only synthetic test headers",
+                    evidence: [
+                      {
+                        sectionId: s0.id,
+                        verbatimQuote: "TESSIVRA SANDBOX - SYNTHETIC TEST DATA.",
+                      },
+                    ],
+                  },
+                  claims: [],
+                }),
+                usageMetadata: {
+                  promptTokenCount: 100,
+                  candidatesTokenCount: 40,
+                  totalTokenCount: 140,
+                },
+              });
+            }
+            return Promise.resolve({
+              text: JSON.stringify({
+                documentClassification: {
+                  documentCategory: "sop_procedure",
+                  confidence: 0.95,
+                  reasoning: "Contains Support SOP procedural steps",
+                  evidence: [
+                    {
+                      sectionId: s1.id,
+                      verbatimQuote:
+                        "Support agents must confirm customer identity and check the 7 calendar day refund window.",
+                    },
+                  ],
+                },
+                claims: [
+                  {
+                    category: "procedure",
+                    claimStatement:
+                      "Support agents must confirm customer identity and check the 7 calendar day refund window.",
+                    subject: "Support agents",
+                    predicate: "must confirm",
+                    objectValue: "customer identity and 7 calendar day refund window",
+                    conditions: [],
+                    evidence: [
+                      {
+                        sectionId: s1.id,
+                        verbatimQuote:
+                          "Support agents must confirm customer identity and check the 7 calendar day refund window.",
+                      },
+                    ],
+                  },
+                ],
+              }),
+              usageMetadata: {
+                promptTokenCount: 150,
+                candidatesTokenCount: 80,
+                totalTokenCount: 230,
+              },
+            });
+          },
+        },
+      }),
+    });
+
+    const multiBatchResult = await multiBatchExtractor.extractClaims({
+      documentId: docId,
+      filename: "Support SOP.docx",
+      sections: [s0, s1],
+    });
+    expect(multiBatchResult.classification.documentCategory).toBe("sop_procedure");
+    expect(multiBatchResult.candidates).toHaveLength(1);
+
+    // 3. All batches return other_unknown while substantive procedure claims exist and deterministic classifier detects sop_procedure
+    const allUnknownExtractor = new GeminiKnowledgeExtractor({
+      mode: "live",
+      apiKey: "fake-live-key-for-test-only",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxInputTokens: 32000,
+      maxOutputTokens: 1024,
+      sdkClientFactory: () => ({
+        models: {
+          generateContent: () =>
+            Promise.resolve({
+              text: JSON.stringify({
+                documentClassification: {
+                  documentCategory: "other_unknown",
+                  confidence: 1.0,
+                  reasoning: "Synthetic header observed",
+                  evidence: [],
+                },
+                claims: [
+                  {
+                    category: "procedure",
+                    claimStatement:
+                      "Support agents must confirm customer identity and check the 7 calendar day refund window.",
+                    subject: "Support agents",
+                    predicate: "must confirm",
+                    objectValue: "customer identity and 7 calendar day refund window",
+                    conditions: [],
+                    evidence: [
+                      {
+                        sectionId: s1.id,
+                        verbatimQuote:
+                          "Support agents must confirm customer identity and check the 7 calendar day refund window.",
+                      },
+                    ],
+                  },
+                ],
+              }),
+              usageMetadata: {
+                promptTokenCount: 120,
+                candidatesTokenCount: 60,
+                totalTokenCount: 180,
+              },
+            }),
+        },
+      }),
+    });
+
+    const fallbackRes = await allUnknownExtractor.extractClaims({
+      documentId: docId,
+      filename: "Support SOP.docx",
+      sections: [s0, s1],
+    });
+    expect(fallbackRes.classification.documentCategory).toBe("sop_procedure");
+
+    // 4. All-metadata document with 0 claims remains other_unknown
+    const metaOnlySection = makeSection({
+      documentId: docId,
+      parseAttemptId,
+      ordinal: 0,
+      heading: "Notes",
+      content: "TESSIVRA SANDBOX — SYNTHETIC TEST DATA. Document ID: NOTE-001.",
+    });
+    const allMetaExtractor = new GeminiKnowledgeExtractor({
+      mode: "live",
+      apiKey: "fake-live-key-for-test-only",
+      modelName: "gemini-3.5-flash-lite",
+      timeoutMs: 5000,
+      maxInputTokens: 32000,
+      maxOutputTokens: 1024,
+      sdkClientFactory: () => ({
+        models: {
+          generateContent: () =>
+            Promise.resolve({
+              text: JSON.stringify({
+                documentClassification: {
+                  documentCategory: "other_unknown",
+                  confidence: 1.0,
+                  reasoning: "Metadata only",
+                  evidence: [],
+                },
+                claims: [],
+              }),
+              usageMetadata: {
+                promptTokenCount: 80,
+                candidatesTokenCount: 30,
+                totalTokenCount: 110,
+              },
+            }),
+        },
+      }),
+    });
+    const metaOnlyRes = await allMetaExtractor.extractClaims({
+      documentId: docId,
+      filename: "Notes.docx",
+      sections: [metaOnlySection],
+    });
+    expect(metaOnlyRes.classification.documentCategory).toBe("other_unknown");
+    expect(metaOnlyRes.candidates).toHaveLength(0);
   });
 });

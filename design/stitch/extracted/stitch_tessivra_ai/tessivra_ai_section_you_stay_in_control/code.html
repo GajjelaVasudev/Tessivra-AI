@@ -1,0 +1,362 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tessivra AI — You Stay in Control</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'deep-midnight': '#190B2E',
+        'royal-purple': '#4A1D78',
+        'spectral-violet': '#8B4AE3',
+        'soft-lavender': '#C2A4F4',
+        'pale-lilac': '#F0E8FF',
+        'obsidian': '#07030F',
+        'primary': '#7935D1',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#4A1D78',
+        'on-primary-container': '#F0E8FF',
+        'secondary': '#C2A4F4',
+        'on-secondary': '#190B2E',
+        'surface': '#090412',
+        'surface-container-low': '#120822',
+        'surface-container': '#190B2E',
+        'surface-container-high': '#221437',
+        'surface-container-highest': '#382A4D',
+        'on-surface': '#F0E8FF',
+        'on-surface-variant': '#CDC2D6',
+        'outline': '#4A1D78',
+        'outline-variant': '#342E3D',
+        'error': '#FF5449',
+        'on-error': '#2A2A2A',
+        'warning': '#E19E41',
+        'on-warning': '#190B2E',
+        'success': '#4ADE80',
+        'on-success': '#07030F',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+        'page-margin': '40px',
+      },
+      fontFamily: {
+        'display': ['"Manrope"', 'sans-serif'],
+        'headline': ['"Manrope"', 'sans-serif'],
+        'body': ['"Manrope"', 'sans-serif'],
+        'label': ['"Manrope"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-xl': ['64px', { lineHeight: '68px', letterSpacing: '-1.8px', fontWeight: '700' }],
+        'display-xl-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.8px', fontWeight: '700' }],
+        'display-lg': ['52px', { lineHeight: '58px', letterSpacing: '-1.4px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '36px', letterSpacing: '-0.6px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'body-lg': ['18px', { lineHeight: '28px', letterSpacing: '-0.1px', fontWeight: '400' }],
+        'body-md': ['15px', { lineHeight: '23px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.4px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '280ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    [hidden] { display: none !important; }
+
+    .calm-stage-bg {
+      background:
+        radial-gradient(ellipse 56% 44% at 50% 62%, rgba(139, 74, 227, 0.1) 0%, rgba(74, 29, 120, 0.05) 48%, transparent 76%),
+        #07030F;
+    }
+
+    .pillar-card {
+      background: linear-gradient(160deg, rgba(22, 10, 40, 0.66) 0%, rgba(11, 5, 22, 0.78) 100%);
+      border: 1px solid rgba(240, 232, 255, 0.13);
+      box-shadow:
+        inset 0 1px 0 rgba(240, 232, 255, 0.11),
+        0 24px 52px -18px rgba(4, 1, 10, 0.9);
+      backdrop-filter: blur(20px);
+    }
+
+    .mini-glass {
+      background: rgba(12, 5, 24, 0.68);
+      border: 1px solid rgba(240, 232, 255, 0.12);
+      box-shadow: inset 0 1px 0 rgba(240, 232, 255, 0.08);
+    }
+
+    .role-chip-dim {
+      background: rgba(18, 9, 34, 0.65);
+      border: 1px solid rgba(240, 232, 255, 0.12);
+      color: #CDC2D6;
+    }
+
+    .role-chip-active {
+      background: rgba(139, 74, 227, 0.22);
+      border: 1px solid rgba(194, 164, 244, 0.55);
+      color: #F0E8FF;
+      box-shadow: 0 0 18px -4px rgba(139, 74, 227, 0.45);
+    }
+
+    .violet-highlight {
+      background: rgba(139, 74, 227, 0.2);
+      border: 1px solid rgba(194, 164, 244, 0.48);
+      color: #F0E8FF;
+      box-shadow: 0 0 16px -4px rgba(139, 74, 227, 0.4);
+    }
+
+    .amber-highlight {
+      background: rgba(225, 158, 65, 0.16);
+      border: 1px solid rgba(225, 158, 65, 0.45);
+      color: #E19E41;
+      box-shadow: 0 0 16px -4px rgba(225, 158, 65, 0.32);
+    }
+
+    .btn-approve {
+      background: #7935D1;
+      border: 1px solid rgba(194, 164, 244, 0.48);
+      color: #FFFFFF;
+      box-shadow: 0 0 18px -6px rgba(139, 74, 227, 0.65);
+    }
+
+    .btn-reject {
+      background: rgba(18, 9, 34, 0.72);
+      border: 1px solid rgba(240, 232, 255, 0.16);
+      color: #F0E8FF;
+    }
+
+    .col-dot {
+      box-shadow:
+        0 0 10px 2px rgba(240, 232, 255, 0.45),
+        0 0 18px 3px rgba(139, 74, 227, 0.55);
+    }
+  </style>
+</head>
+<body class="bg-obsidian text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <section id="control-section" class="relative min-h-[1024px] overflow-hidden flex flex-col justify-center calm-stage-bg" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Single Thin Violet Thread Entering From the Top and Linking the Three Columns -->
+    <svg id="control-thread-svg" class="pointer-events-none absolute inset-0 w-full h-full z-20 overflow-visible" aria-hidden="true">
+      <defs>
+        <linearGradient id="control-thread-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1200" y2="500">
+          <stop offset="0%" stop-color="#C2A4F4" stop-opacity="0.32"></stop>
+          <stop offset="28%" stop-color="#C2A4F4" stop-opacity="0.88"></stop>
+          <stop offset="65%" stop-color="#8B4AE3" stop-opacity="0.92"></stop>
+          <stop offset="100%" stop-color="#C2A4F4" stop-opacity="0.82"></stop>
+        </linearGradient>
+        <filter id="thread-glow" x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="3" result="blur"></feGaussianBlur>
+          <feMerge>
+            <feMergeNode in="blur"></feMergeNode>
+            <feMergeNode in="SourceGraphic"></feMergeNode>
+          </feMerge>
+        </filter>
+      </defs>
+      <g id="control-thread-layer"></g>
+    </svg>
+
+    <div class="relative z-10 w-full max-w-[1320px] mx-auto px-6 sm:px-page-margin py-8 flex flex-col gap-10">
+      <!-- Centered Header -->
+      <header class="flex flex-col items-center text-center gap-3 max-w-[680px] mx-auto">
+        <p class="font-label text-label-sm text-secondary tracking-wide">
+          <span data-design-text-token="label-sm">You stay in control</span>
+        </p>
+        <h2 class="font-display font-medium text-display-lg-mobile lg:text-display-lg text-on-surface text-balance">
+          <span data-design-text-token="display-lg" class="font-medium">Your knowledge. Your decision.</span>
+        </h2>
+        <p class="font-body text-body-lg text-on-surface-variant text-pretty max-w-[560px]">
+          <span data-design-text-token="body-lg">Tessivra finds and explains. Your team decides what changes.</span>
+        </p>
+      </header>
+
+      <!-- Three Equal Columns Linked by the Violet Thread -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-8 items-stretch pt-2">
+        <!-- Column 1: Access follows roles -->
+        <article class="pillar-card rounded-xl p-7 flex flex-col justify-between gap-6 relative">
+          <span data-col-dot class="col-dot absolute left-1/2 -top-1.5 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-pale-lilac border border-spectral-violet" aria-hidden="true"></span>
+
+          <!-- Small Visual: Three small role chips, one highlighted -->
+          <div class="mini-glass rounded-lg px-5 py-6 flex flex-wrap items-center justify-center gap-2.5 min-h-[148px]">
+            <span class="role-chip-dim inline-flex items-center px-3 py-1.5 rounded-full font-label text-label-sm whitespace-nowrap">
+              <span data-design-text-token="label-sm">Viewer</span>
+            </span>
+            <span class="role-chip-active inline-flex items-center px-3.5 py-1.5 rounded-full font-label text-label-sm whitespace-nowrap">
+              <span data-design-text-token="label-sm">Policy Editor</span>
+            </span>
+            <span class="role-chip-dim inline-flex items-center px-3 py-1.5 rounded-full font-label text-label-sm whitespace-nowrap">
+              <span data-design-text-token="label-sm">Reviewer</span>
+            </span>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <h3 class="font-display font-medium text-headline-md text-on-surface">
+              <span data-design-text-token="headline-md" class="font-medium">Access follows roles</span>
+            </h3>
+            <p class="font-body text-body-md text-on-surface-variant text-pretty">
+              <span data-design-text-token="body-md">People see the knowledge their role allows.</span>
+            </p>
+          </div>
+        </article>
+
+        <!-- Column 2: Evidence on every finding -->
+        <article class="pillar-card rounded-xl p-7 flex flex-col justify-between gap-6 relative">
+          <span data-col-dot class="col-dot absolute left-1/2 -top-1.5 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-pale-lilac border border-spectral-violet" aria-hidden="true"></span>
+
+          <!-- Small Visual: Affected source with amber 7 days highlight -->
+          <div class="mini-glass rounded-lg px-5 py-5 flex flex-col justify-center gap-2.5 min-h-[148px]">
+            <p class="font-label text-label-sm text-on-surface-variant">
+              <span data-design-text-token="label-sm">Support SOP · Section 3.2</span>
+            </p>
+            <p class="font-body text-body-md text-on-surface leading-relaxed">
+              <span data-design-text-token="body-md">Approve standard refund requests within </span>
+              <span class="amber-highlight inline-flex items-center px-2 py-0.5 rounded-sm">
+                <span data-design-text-token="body-md">7 days</span>
+              </span>
+              <span data-design-text-token="body-md"> of delivery.</span>
+            </p>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <h3 class="font-display font-medium text-headline-md text-on-surface">
+              <span data-design-text-token="headline-md" class="font-medium">Evidence on every finding</span>
+            </h3>
+            <p class="font-body text-body-md text-on-surface-variant text-pretty">
+              <span data-design-text-token="body-md">Trace each potential impact back to its text.</span>
+            </p>
+          </div>
+        </article>
+
+        <!-- Column 3: Approval before action -->
+        <article class="pillar-card rounded-xl p-7 flex flex-col justify-between gap-6 relative">
+          <span data-col-dot class="col-dot absolute left-1/2 -top-1.5 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-pale-lilac border border-spectral-violet" aria-hidden="true"></span>
+
+          <!-- Small Visual: Change preview (7 days -> 14 days) + Approve and Reject buttons -->
+          <div class="mini-glass rounded-lg px-5 py-5 flex flex-col items-center justify-center gap-4 min-h-[148px]">
+            <div class="flex items-center justify-center gap-2 font-body text-body-md">
+              <span class="text-on-surface-variant line-through">
+                <span data-design-text-token="body-md">7 days</span>
+              </span>
+              <span class="text-secondary" aria-hidden="true">→</span>
+              <span class="violet-highlight inline-flex items-center px-2 py-0.5 rounded-sm">
+                <span data-design-text-token="body-md">14 days</span>
+              </span>
+            </div>
+            <div class="flex items-center justify-center gap-3">
+              <button type="button" class="btn-approve rounded-md px-4 py-2 font-label text-label-lg cursor-pointer whitespace-nowrap">
+                <span data-design-text-token="label-lg">Approve</span>
+              </button>
+              <button type="button" class="btn-reject rounded-md px-4 py-2 font-label text-label-lg cursor-pointer whitespace-nowrap">
+                <span data-design-text-token="label-lg">Reject</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <h3 class="font-display font-medium text-headline-md text-on-surface">
+              <span data-design-text-token="headline-md" class="font-medium">Approval before action</span>
+            </h3>
+            <p class="font-body text-body-md text-on-surface-variant text-pretty">
+              <span data-design-text-token="body-md">Consequential changes wait for a person.</span>
+            </p>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    (function () {
+      const section = document.getElementById('control-section');
+      const threadLayer = document.getElementById('control-thread-layer');
+      const dots = Array.from(document.querySelectorAll('[data-col-dot]'));
+
+      function drawThread() {
+        if (!section || !threadLayer || dots.length < 3) return;
+
+        const rootRect = section.getBoundingClientRect();
+        const pts = dots.map((dot) => {
+          const r = dot.getBoundingClientRect();
+          return {
+            x: r.left + r.width * 0.5 - rootRect.left,
+            y: r.top + r.height * 0.5 - rootRect.top
+          };
+        });
+
+        const p1 = pts[0];
+        const p2 = pts[1];
+        const p3 = pts[2];
+
+        // Enter from top edge along the left margin (x=48), sweep cleanly below the centered header to link col 1 -> col 2 -> col 3
+        const entryX = Math.max(44, Math.min(72, p1.x - 180));
+        const turnY = Math.max(0, p1.y - 52);
+
+        const d = [
+          `M ${entryX.toFixed(1)} 0`,
+          `L ${entryX.toFixed(1)} ${turnY.toFixed(1)}`,
+          `C ${entryX.toFixed(1)} ${(p1.y - 4).toFixed(1)}, ${(p1.x - 60).toFixed(1)} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`,
+          `L ${p3.x.toFixed(1)} ${p3.y.toFixed(1)}`
+        ].join(' ');
+
+        threadLayer.innerHTML = '';
+
+        const glowPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        glowPath.setAttribute('d', d);
+        glowPath.setAttribute('fill', 'none');
+        glowPath.setAttribute('stroke', '#8B4AE3');
+        glowPath.setAttribute('stroke-opacity', '0.24');
+        glowPath.setAttribute('stroke-width', '4.5');
+        glowPath.setAttribute('stroke-linecap', 'round');
+        threadLayer.appendChild(glowPath);
+
+        const mainPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        mainPath.setAttribute('d', d);
+        mainPath.setAttribute('fill', 'none');
+        mainPath.setAttribute('stroke', 'url(#control-thread-grad)');
+        mainPath.setAttribute('stroke-width', '1.5');
+        mainPath.setAttribute('stroke-linecap', 'round');
+        threadLayer.appendChild(mainPath);
+      }
+
+      drawThread();
+      window.addEventListener('resize', drawThread);
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(drawThread);
+      }
+    })();
+  </script>
+
+
+</body></html>

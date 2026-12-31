@@ -20,6 +20,7 @@ import {
 
 const ExtractJobPayloadSchema = z.object({
   documentId: z.uuid(),
+  organizationId: z.string().trim().min(1).optional(),
   runId: z.uuid(),
   jobGeneration: z.number().int().min(1),
   aiMode: z.enum(["mock", "disabled", "live"]).optional(),
@@ -47,6 +48,10 @@ export interface ExtractWorkerDependencies {
   repository: ExtractionRepository;
   extractor: KnowledgeExtractor;
   retryLimit?: number;
+  runInOrgScope?: (
+    input: { documentId: string; organizationId?: string },
+    fn: () => Promise<void>,
+  ) => Promise<void>;
   onExtractionPublished?: (input: { documentId: string; runId: string }) => Promise<unknown>;
 }
 
@@ -54,6 +59,12 @@ export class DocumentExtractionWorker {
   private readonly repository: ExtractionRepository;
   private readonly extractor: KnowledgeExtractor;
   private readonly retryLimit: number;
+  private readonly runInOrgScope:
+    | ((
+        input: { documentId: string; organizationId?: string },
+        fn: () => Promise<void>,
+      ) => Promise<void>)
+    | undefined;
   private readonly onExtractionPublished?: (input: {
     documentId: string;
     runId: string;
@@ -63,11 +74,13 @@ export class DocumentExtractionWorker {
     repository,
     extractor,
     retryLimit = EXTRACT_JOB_RETRY_LIMIT,
+    runInOrgScope,
     onExtractionPublished,
   }: ExtractWorkerDependencies) {
     this.repository = repository;
     this.extractor = extractor;
     this.retryLimit = retryLimit;
+    this.runInOrgScope = runInOrgScope;
     this.onExtractionPublished = onExtractionPublished;
   }
 
@@ -82,69 +95,82 @@ export class DocumentExtractionWorker {
     }
     const payload: ExtractJobPayload = parsedPayload.data;
 
-    const claimResult = await this.repository.claimExtractionRun({
-      documentId: payload.documentId,
-      runId: payload.runId,
-      jobGeneration: payload.jobGeneration,
-      pgBossJobId: input.jobId,
-      expectedAiMode: this.extractor.mode,
-    });
-
-    if (!claimResult.claimed) {
-      return;
-    }
-
-    try {
-      const batchResult = await this.extractor.extractClaims({
-        documentId: claimResult.documentId,
-        filename: claimResult.filename,
-        sections: claimResult.sections,
-      });
-
-      const validation = verifyAndGroundClaims(batchResult.candidates, claimResult.sections, {
-        documentCategory: batchResult.classification.documentCategory,
-      });
-
-      const sectionCounts = summarizeSectionCoverageCounts(
-        claimResult.sections.length,
-        batchResult.sectionOutcomes,
-      );
-
-      const completion = await this.repository.completeExtractionSuccess({
+    const execute = async (): Promise<void> => {
+      const claimResult = await this.repository.claimExtractionRun({
         documentId: payload.documentId,
         runId: payload.runId,
         jobGeneration: payload.jobGeneration,
-        classification: batchResult.classification,
-        verifiedClaims: validation.verifiedClaims,
-        flaggedCount: validation.flaggedCount,
-        rejectedCount: validation.rejectedClaims.length,
-        rejectedCandidates: validation.rejectedClaims,
-        usageRecords: batchResult.usageRecords,
-        sectionOutcomes: batchResult.sectionOutcomes,
-        sectionCounts,
+        pgBossJobId: input.jobId,
+        expectedAiMode: this.extractor.mode,
       });
 
-      if (completion.published && this.onExtractionPublished) {
-        try {
-          await this.onExtractionPublished({
+      if (!claimResult.claimed) {
+        return;
+      }
+
+      try {
+        const batchResult = await this.extractor.extractClaims({
+          documentId: claimResult.documentId,
+          filename: claimResult.filename,
+          sections: claimResult.sections,
+        });
+
+        const validation = verifyAndGroundClaims(batchResult.candidates, claimResult.sections, {
+          documentCategory: batchResult.classification.documentCategory,
+        });
+
+        const sectionCounts = summarizeSectionCoverageCounts(
+          claimResult.sections.length,
+          batchResult.sectionOutcomes,
+        );
+
+        const completion = await this.repository.completeExtractionSuccess({
+          documentId: payload.documentId,
+          runId: payload.runId,
+          jobGeneration: payload.jobGeneration,
+          classification: batchResult.classification,
+          verifiedClaims: validation.verifiedClaims,
+          flaggedCount: validation.flaggedCount,
+          rejectedCount: validation.rejectedClaims.length,
+          rejectedCandidates: validation.rejectedClaims,
+          usageRecords: batchResult.usageRecords,
+          sectionOutcomes: batchResult.sectionOutcomes,
+          sectionCounts,
+        });
+
+        if (completion.published && this.onExtractionPublished) {
+          try {
+            await this.onExtractionPublished({
+              documentId: payload.documentId,
+              runId: payload.runId,
+            });
+          } catch (syncErr: unknown) {
+            const msg =
+              syncErr instanceof Error ? syncErr.message : "Post-extraction knowledge sync error";
+            console.warn(`[tessivra-api] Post-extraction knowledge sync note: ${msg}`);
+          }
+        }
+      } catch (err: unknown) {
+        const failure = classifyExtractionFailure(err, this.extractor);
+        const failureCounts =
+          failure.sectionOutcomes.length > 0
+            ? summarizeSectionCoverageCounts(claimResult.sections.length, failure.sectionOutcomes)
+            : undefined;
+
+        if (failure.retryable && input.retryCount < this.retryLimit) {
+          await this.repository.completeExtractionRetryWait({
             documentId: payload.documentId,
             runId: payload.runId,
+            jobGeneration: payload.jobGeneration,
+            errorCode: failure.code,
+            errorCategory: failure.category,
+            errorMessage: failure.message,
+            usageRecords: failure.usageRecords,
           });
-        } catch (syncErr: unknown) {
-          const msg =
-            syncErr instanceof Error ? syncErr.message : "Post-extraction knowledge sync error";
-          console.warn(`[tessivra-api] Post-extraction knowledge sync note: ${msg}`);
+          throw err;
         }
-      }
-    } catch (err: unknown) {
-      const failure = classifyExtractionFailure(err, this.extractor);
-      const failureCounts =
-        failure.sectionOutcomes.length > 0
-          ? summarizeSectionCoverageCounts(claimResult.sections.length, failure.sectionOutcomes)
-          : undefined;
 
-      if (failure.retryable && input.retryCount < this.retryLimit) {
-        await this.repository.completeExtractionRetryWait({
+        await this.repository.completeExtractionFailure({
           documentId: payload.documentId,
           runId: payload.runId,
           jobGeneration: payload.jobGeneration,
@@ -152,22 +178,23 @@ export class DocumentExtractionWorker {
           errorCategory: failure.category,
           errorMessage: failure.message,
           usageRecords: failure.usageRecords,
+          sectionOutcomes: failure.sectionOutcomes,
+          sectionCounts: failureCounts,
         });
-        throw err;
       }
+    };
 
-      await this.repository.completeExtractionFailure({
-        documentId: payload.documentId,
-        runId: payload.runId,
-        jobGeneration: payload.jobGeneration,
-        errorCode: failure.code,
-        errorCategory: failure.category,
-        errorMessage: failure.message,
-        usageRecords: failure.usageRecords,
-        sectionOutcomes: failure.sectionOutcomes,
-        sectionCounts: failureCounts,
-      });
+    if (this.runInOrgScope) {
+      await this.runInOrgScope(
+        {
+          documentId: payload.documentId,
+          ...(payload.organizationId ? { organizationId: payload.organizationId } : {}),
+        },
+        execute,
+      );
+      return;
     }
+    await execute();
   }
 
   async registerWithBoss(boss: PgBoss): Promise<string> {

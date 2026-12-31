@@ -64,6 +64,11 @@ export interface KnowledgeRelationshipDto {
   reviewedBy: string | null;
   reviewedAt: string | null;
   createdAt: string;
+  changeAnalysisId: string | null;
+  analysisGeneration: number | null;
+  sourceSection: string | null;
+  targetSection: string | null;
+  isHistoricalContext: boolean;
 }
 
 export interface KnowledgeSearchItemDto {
@@ -152,6 +157,11 @@ function toRelationshipDto(item: KnowledgeRelationshipWithMeta): KnowledgeRelati
     reviewedBy: rel.reviewedBy,
     reviewedAt: rel.reviewedAt ? rel.reviewedAt.toISOString() : null,
     createdAt: rel.createdAt.toISOString(),
+    changeAnalysisId: rel.changeAnalysisId ?? null,
+    analysisGeneration: item.analysisGeneration ?? null,
+    sourceSection: item.sourceSection ?? null,
+    targetSection: item.targetSection ?? null,
+    isHistoricalContext: item.isHistoricalContext ?? false,
   };
 }
 
@@ -208,12 +218,15 @@ export class KnowledgeService {
     };
   }
 
-  async getEntityById(entityId: string): Promise<{
+  async getEntityById(
+    entityId: string,
+    organizationId?: string,
+  ): Promise<{
     entity: KnowledgeEntityDto;
     relationships: KnowledgeRelationshipDto[];
   }> {
     const detail: KnowledgeEntityDetail | null = await this.repository.getEntityById(entityId);
-    if (!detail) {
+    if (!detail || (organizationId && detail.entity.organizationId !== organizationId)) {
       throw new AppError(404, "ENTITY_NOT_FOUND", "Organizational entity not found");
     }
     return {
@@ -233,6 +246,7 @@ export class KnowledgeService {
     documentId?: string;
     claimId?: string;
     entityId?: string;
+    analysisId?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: KnowledgeRelationshipDto[]; total: number }> {
@@ -246,14 +260,26 @@ export class KnowledgeService {
   async reviewRelationship(input: {
     relationshipId: string;
     decision: "confirmed" | "rejected";
-    reviewerIdentity?: string;
+    reviewerIdentity: string;
+    organizationId?: string;
   }): Promise<KnowledgeRelationshipDto> {
+    const reviewerIdentity = input.reviewerIdentity.trim();
+    if (!reviewerIdentity) {
+      throw new AppError(
+        400,
+        "REVIEWER_IDENTITY_REQUIRED",
+        "Authenticated reviewer identity is required",
+      );
+    }
     const updated = await this.repository.decideRelationshipReview({
       relationshipId: input.relationshipId,
       newStatus: input.decision,
-      reviewerIdentity: input.reviewerIdentity?.trim() || "local-reviewer",
+      reviewerIdentity,
     });
-    if (!updated) {
+    if (
+      !updated ||
+      (input.organizationId && updated.relationship.organizationId !== input.organizationId)
+    ) {
       throw new AppError(404, "RELATIONSHIP_NOT_FOUND", "Knowledge relationship not found");
     }
     return toRelationshipDto(updated);

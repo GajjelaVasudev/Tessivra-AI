@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Any
+import csv
 import hashlib
+import re
 
 from docling.datamodel.base_models import ConversionStatus, DocumentStream, InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
@@ -19,7 +21,10 @@ PAGE_SPLIT_CHAR_THRESHOLD = 1200
 ALLOWED_MIME_TO_EXT: dict[str, str] = {
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/msword": ".doc",
     "text/plain": ".txt",
+    "text/csv": ".csv",
+    "text/markdown": ".md",
 }
 
 ALLOWED_EXT_TO_MIME: dict[str, str] = {v: k for k, v in ALLOWED_MIME_TO_EXT.items()}
@@ -101,7 +106,7 @@ def build_document_converter(
         ocr_opts.replace_broken_text_layer = False
 
     return DocumentConverter(
-        allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.MD],
+        allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.MD, InputFormat.CSV],
         format_options={
             InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_options),
         },
@@ -114,7 +119,7 @@ def resolve_effective_mime(filename: str, declared_mime: str | None) -> str:
         raise SidecarParseException(
             400,
             "UNSUPPORTED_FORMAT",
-            f"Unsupported file extension '{ext or '<none>'}'; only PDF, DOCX, and TXT are allowed",
+            f"Unsupported file extension '{ext or '<none>'}'; only PDF, DOCX, DOC, TXT, CSV, and MD are allowed",
         )
     expected_mime = ALLOWED_EXT_TO_MIME[ext]
     if declared_mime and declared_mime.strip() and declared_mime.strip() != expected_mime:
@@ -378,6 +383,116 @@ def _extract_sections_from_doc(
     return sections, parsed_pages
 
 
+def _parse_csv_content(raw_bytes: bytes, settings: SidecarSettings) -> ParseResultPayload:
+    if b"\x00" in raw_bytes:
+        raise SidecarParseException(400, "INVALID_DOCUMENT", "CSV document contains binary NUL bytes")
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise SidecarParseException(400, "INVALID_DOCUMENT", "CSV document is not valid UTF-8") from exc
+
+    rows = [row for row in csv.reader(StringIO(text)) if any(cell.strip() for cell in row)]
+    if not rows:
+        raise SidecarParseException(422, "EMPTY_DOCUMENT", "CSV document contains no readable rows")
+
+    sections: list[ParsedSection] = []
+    headers = [cell.strip() or f"Column {idx + 1}" for idx, cell in enumerate(rows[0])]
+    data_rows = rows[1:] if len(rows) > 1 else rows
+    chunk_size = 50
+    for chunk_idx in range(0, max(1, len(data_rows)), chunk_size):
+        chunk = data_rows[chunk_idx : chunk_idx + chunk_size]
+        lines = [
+            " | ".join(headers),
+            " | ".join("---" for _ in headers),
+        ]
+        for row in chunk:
+            padded = [row[i].strip() if i < len(row) else "" for i in range(len(headers))]
+            lines.append(" | ".join(padded))
+        ordinal = len(sections)
+        heading = "Tabular Data" if ordinal == 0 else f"Tabular Data (Part {ordinal + 1})"
+        sections.append(
+            ParsedSection(
+                ordinal=ordinal,
+                heading=heading,
+                heading_level=1,
+                section_path=[heading],
+                content="\n".join(lines),
+                page_no=None,
+                anchor={
+                    "kind": "structured_node",
+                    "sectionPath": [heading],
+                    "itemType": "csv_table",
+                    "doclingItemRef": f"#/csv/sections/{ordinal}",
+                },
+            )
+        )
+
+    return ParseResultPayload(
+        parser_version=settings.parser_version,
+        docling_status="success",
+        page_count=None,
+        warnings=[],
+        sections=sections,
+    )
+
+
+def _parse_doc_content(raw_bytes: bytes, settings: SidecarSettings) -> ParseResultPayload:
+    if len(raw_bytes) < 8 or raw_bytes[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise SidecarParseException(400, "INVALID_DOCUMENT", "Legacy DOC does not have OLE2 signature")
+
+    # Extract readable text runs without invoking LibreOffice/OLE macros
+    ascii_runs = re.findall(rb"[A-Za-z0-9][A-Za-z0-9 ,.;:!?()'\"/\-%$]{14,}", raw_bytes)
+    utf16_raw = raw_bytes[8:].decode("utf-16le", errors="ignore")
+    utf16_runs = re.findall(r"[A-Za-z0-9][A-Za-z0-9 ,.;:!?()'\"/\-%$\n]{14,}", utf16_raw)
+
+    cleaned_chunks: list[str] = []
+    seen: set[str] = set()
+    for candidate in [*[b.decode("ascii", errors="ignore") for b in ascii_runs], *utf16_runs]:
+        normalized = " ".join(candidate.split()).strip()
+        if (
+            len(normalized) >= 16
+            and "Root Entry" not in normalized
+            and "WordDocument" not in normalized
+            and "Microsoft" not in normalized
+            and normalized not in seen
+        ):
+            seen.add(normalized)
+            cleaned_chunks.append(normalized)
+
+    if not cleaned_chunks:
+        raise SidecarParseException(
+            422,
+            "DOC_PARSE_UNSUPPORTED",
+            "Legacy binary DOC contains no extractable text or requires conversion to DOCX/PDF",
+        )
+
+    content = "\n\n".join(cleaned_chunks)
+    return ParseResultPayload(
+        parser_version=settings.parser_version,
+        docling_status="success",
+        page_count=None,
+        warnings=[
+            "Legacy .doc extracted via sandboxed text extraction without macro/LibreOffice execution"
+        ],
+        sections=[
+            ParsedSection(
+                ordinal=0,
+                heading="Document Body",
+                heading_level=1,
+                section_path=["Document Body"],
+                content=content,
+                page_no=None,
+                anchor={
+                    "kind": "structured_node",
+                    "sectionPath": ["Document Body"],
+                    "itemType": "doc_text_fallback",
+                    "doclingItemRef": "#/doc/sections/0",
+                },
+            )
+        ],
+    )
+
+
 def parse_document_bytes(
     *,
     converter: DocumentConverter,
@@ -399,8 +514,14 @@ def parse_document_bytes(
 
     effective_mime = resolve_effective_mime(filename, declared_mime)
 
-    if effective_mime == "text/plain":
+    if effective_mime in ("text/plain", "text/markdown"):
         return _parse_txt_content(raw_bytes, settings)
+
+    if effective_mime == "text/csv":
+        return _parse_csv_content(raw_bytes, settings)
+
+    if effective_mime == "application/msword":
+        return _parse_doc_content(raw_bytes, settings)
 
     # Normalize safe synthetic filename matching detected extension (ignore arbitrary user paths)
     ext = ALLOWED_MIME_TO_EXT[effective_mime]

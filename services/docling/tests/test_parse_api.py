@@ -126,6 +126,36 @@ def test_parse_txt_preserves_headings_without_fake_page_numbers(client: TestClie
     assert payload["sections"][1]["sectionPath"] == ["Refund Policy", "Exceptions"]
 
 
+def test_parse_github_markdown_frontmatter_and_headings(client: TestClient) -> None:
+    token = get_settings().internal_token
+    md = (
+        b"---\n"
+        b"source: github\n"
+        b"resource_type: repository_doc\n"
+        b"repository: GajjelaVasudev/Tessivra-AI\n"
+        b"trust_boundary: untrusted_external_content\n"
+        b"---\n\n"
+        b"# Tessivra Architecture\n\n"
+        b"PostgreSQL is the single source of truth.\n\n"
+        b"## Ingestion Pipeline\n\n"
+        b"Docling parses PDF, DOCX, and Markdown files.\n"
+    )
+    res = client.post(
+        "/internal/parse",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("Tessivra-AI-README.md", md, "text/markdown")},
+        data={"mime_type": "text/markdown"},
+    )
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["doclingStatus"] == "success"
+    assert payload["pageCount"] is None
+    headings = [section["heading"] for section in payload["sections"]]
+    assert "Tessivra Architecture" in headings
+    assert "Ingestion Pipeline" in headings
+    assert payload["sections"][-1]["anchor"]["kind"] == "structured_node"
+
+
 def test_parse_oversized_file_returns_413(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     small_settings = SidecarSettings(
         internal_token=get_settings().internal_token,
@@ -254,3 +284,31 @@ def test_missing_pdf_page_reports_partial_success_and_coverage(client: TestClien
     assert payload["pageCoverage"]["failedPages"] == [2]
     assert payload["pageCoverage"]["coverageRatio"] == 0.5
     assert any("Missing or unparsed PDF page(s): 2" in w for w in payload["warnings"])
+
+
+def test_parse_csv_and_legacy_doc_cleanly(client: TestClient) -> None:
+    token = get_settings().internal_token
+    csv_bytes = b"Policy,Window,Exception\nRefunds,14 calendar days,Digital goods non-refundable\n"
+    csv_res = client.post(
+        "/internal/parse",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("refund-matrix.csv", csv_bytes, "text/csv")},
+        data={"mime_type": "text/csv"},
+    )
+    assert csv_res.status_code == 200, csv_res.text
+    csv_payload = csv_res.json()
+    assert csv_payload["doclingStatus"] == "success"
+    assert any("14 calendar days" in s["content"] for s in csv_payload["sections"])
+
+    doc_header = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 32
+    doc_body = b"Customers receive a full refund within 7 calendar days for unopened goods."
+    doc_res = client.post(
+        "/internal/parse",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("legacy-policy.doc", doc_header + doc_body, "application/msword")},
+        data={"mime_type": "application/msword"},
+    )
+    assert doc_res.status_code == 200, doc_res.text
+    doc_payload = doc_res.json()
+    assert doc_payload["doclingStatus"] == "success"
+    assert any("7 calendar days" in s["content"] for s in doc_payload["sections"])

@@ -16,6 +16,7 @@ import {
 } from "./schema.js";
 
 export interface CreateDocumentRecordInput {
+  organizationId: string;
   filename: string;
   mimeType: DocumentMimeType;
   sizeBytes: number;
@@ -58,7 +59,7 @@ export type ClaimParseAttemptResult =
     };
 
 export interface DocumentRepository {
-  findIdByContentHash(contentHash: string): Promise<string | null>;
+  findIdByContentHash(contentHash: string, organizationId?: string): Promise<string | null>;
   createAndQueueParse(input: CreateDocumentRecordInput): Promise<{
     document: DocumentRow;
     parseAttempt: ParseAttemptRow;
@@ -105,14 +106,18 @@ export interface DocumentRepository {
     errorCode: string;
     errorMessage: string;
   }): Promise<void>;
-  findAll(filter?: { status?: DocumentStatus }): Promise<DocumentWithLatestAttempt[]>;
+  findAll(filter?: {
+    status?: DocumentStatus;
+    organizationId?: string;
+  }): Promise<DocumentWithLatestAttempt[]>;
   findById(id: string): Promise<DocumentDetailRecord | null>;
   linkAsNewVersion(input: {
+    organizationId?: string;
     documentId: string;
     previousDocumentId: string;
     logicalTitle?: string;
   }): Promise<DocumentDetailRecord | null>;
-  listLogicalDocuments(): Promise<LogicalDocumentGroup[]>;
+  listLogicalDocuments(organizationId?: string): Promise<LogicalDocumentGroup[]>;
   deleteWithStorageRollback(
     id: string,
     removeBlob: (storageKey: string) => Promise<void>,
@@ -126,11 +131,15 @@ export class DrizzleDocumentRepository implements DocumentRepository {
     this.db = db;
   }
 
-  async findIdByContentHash(contentHash: string): Promise<string | null> {
+  async findIdByContentHash(contentHash: string, organizationId?: string): Promise<string | null> {
+    const conditions = [eq(documents.contentHash, contentHash)];
+    if (organizationId) {
+      conditions.push(eq(documents.organizationId, organizationId));
+    }
     const rows = await this.db
       .select({ id: documents.id })
       .from(documents)
-      .where(eq(documents.contentHash, contentHash))
+      .where(and(...conditions))
       .limit(1);
     return rows[0]?.id ?? null;
   }
@@ -153,7 +162,7 @@ export class DrizzleDocumentRepository implements DocumentRepository {
           .limit(1);
 
         const prevDoc = prevRows[0];
-        if (!prevDoc) {
+        if (!prevDoc || prevDoc.organizationId !== input.organizationId) {
           throw new AppError(
             404,
             "PREVIOUS_VERSION_NOT_FOUND",
@@ -185,7 +194,10 @@ export class DrizzleDocumentRepository implements DocumentRepository {
           logicalDocumentId = prevDoc.logicalDocumentId;
         } else {
           const title = input.logicalTitle?.trim() || deriveLogicalTitle(prevDoc.filename);
-          const insertedLogical = await tx.insert(logicalDocuments).values({ title }).returning();
+          const insertedLogical = await tx
+            .insert(logicalDocuments)
+            .values({ organizationId: input.organizationId, title })
+            .returning();
           logicalDocumentId = insertedLogical[0]?.id ?? null;
           if (!logicalDocumentId) {
             throw new Error("Failed to create logical document");
@@ -203,6 +215,7 @@ export class DrizzleDocumentRepository implements DocumentRepository {
       const insertedDocs = await tx
         .insert(documents)
         .values({
+          organizationId: input.organizationId,
           logicalDocumentId,
           versionNumber,
           previousVersionId,
@@ -652,11 +665,22 @@ export class DrizzleDocumentRepository implements DocumentRepository {
     });
   }
 
-  async findAll(filter?: { status?: DocumentStatus }): Promise<DocumentWithLatestAttempt[]> {
+  async findAll(filter?: {
+    status?: DocumentStatus;
+    organizationId?: string;
+  }): Promise<DocumentWithLatestAttempt[]> {
+    const conditions = [];
+    if (filter?.organizationId) {
+      conditions.push(eq(documents.organizationId, filter.organizationId));
+    }
+    if (filter?.status) {
+      conditions.push(eq(documents.status, filter.status));
+    }
     const query = this.db.select().from(documents);
-    const docs = filter?.status
-      ? await query.where(eq(documents.status, filter.status)).orderBy(desc(documents.createdAt))
-      : await query.orderBy(desc(documents.createdAt));
+    const docs =
+      conditions.length > 0
+        ? await query.where(and(...conditions)).orderBy(desc(documents.createdAt))
+        : await query.orderBy(desc(documents.createdAt));
 
     if (docs.length === 0) {
       return [];
@@ -731,6 +755,7 @@ export class DrizzleDocumentRepository implements DocumentRepository {
   }
 
   async linkAsNewVersion(input: {
+    organizationId?: string;
     documentId: string;
     previousDocumentId: string;
     logicalTitle?: string;
@@ -755,14 +780,21 @@ export class DrizzleDocumentRepository implements DocumentRepository {
       const newDoc = docMap.get(input.documentId);
       const prevDoc = docMap.get(input.previousDocumentId);
 
-      if (!newDoc) {
+      if (!newDoc || (input.organizationId && newDoc.organizationId !== input.organizationId)) {
         throw new AppError(404, "DOCUMENT_NOT_FOUND", "Target document not found");
       }
-      if (!prevDoc) {
+      if (!prevDoc || (input.organizationId && prevDoc.organizationId !== input.organizationId)) {
         throw new AppError(
           404,
           "PREVIOUS_VERSION_NOT_FOUND",
           "Previous document version not found",
+        );
+      }
+      if (newDoc.organizationId !== prevDoc.organizationId) {
+        throw new AppError(
+          403,
+          "ORGANIZATION_MISMATCH",
+          "Cannot link document versions across organizations",
         );
       }
       if (newDoc.status === "archived" || prevDoc.status === "archived") {
@@ -796,7 +828,11 @@ export class DrizzleDocumentRepository implements DocumentRepository {
         const title = input.logicalTitle?.trim() || deriveLogicalTitle(prevDoc.filename);
         const insertedLogical = await tx
           .insert(logicalDocuments)
-          .values({ title, currentDocumentId: newDoc.id })
+          .values({
+            organizationId: prevDoc.organizationId,
+            title,
+            currentDocumentId: newDoc.id,
+          })
           .returning();
         logicalDocumentId = insertedLogical[0]?.id ?? null;
         if (!logicalDocumentId) {
@@ -828,11 +864,13 @@ export class DrizzleDocumentRepository implements DocumentRepository {
     return this.findById(input.documentId);
   }
 
-  async listLogicalDocuments(): Promise<LogicalDocumentGroup[]> {
-    const logicalRows = await this.db
-      .select()
-      .from(logicalDocuments)
-      .orderBy(desc(logicalDocuments.updatedAt));
+  async listLogicalDocuments(organizationId?: string): Promise<LogicalDocumentGroup[]> {
+    const baseQuery = this.db.select().from(logicalDocuments);
+    const logicalRows = organizationId
+      ? await baseQuery
+          .where(eq(logicalDocuments.organizationId, organizationId))
+          .orderBy(desc(logicalDocuments.updatedAt))
+      : await baseQuery.orderBy(desc(logicalDocuments.updatedAt));
 
     if (logicalRows.length === 0) {
       return [];
@@ -893,6 +931,6 @@ export class DrizzleDocumentRepository implements DocumentRepository {
 }
 
 function deriveLogicalTitle(filename: string): string {
-  const withoutExt = filename.replace(/\.(pdf|docx|txt)$/i, "").trim();
+  const withoutExt = filename.replace(/\.(pdf|docx|doc|txt|csv|md)$/i, "").trim();
   return withoutExt.slice(0, 255) || filename.slice(0, 255);
 }

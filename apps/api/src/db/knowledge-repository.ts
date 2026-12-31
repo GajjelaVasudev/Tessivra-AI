@@ -1,9 +1,12 @@
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { AppDatabase } from "./client.js";
+import { getActiveTenantOrganizationId } from "./tenant-context.js";
 import type { ClaimDetailRecord, DrizzleExtractionRepository } from "./extraction-repository.js";
 import {
+  changeAnalyses,
   claimEvidence,
   claims,
+  documentSections,
   documents,
   knowledgeEntities,
   knowledgeEntityAliases,
@@ -16,6 +19,7 @@ import {
   type KnowledgeRelationshipRow,
   type KnowledgeRelationshipStatus,
 } from "./schema.js";
+import { classifyClaimContext } from "../impact/rule-signals.js";
 import {
   detectActiveContradictions,
   type ContradictionPairResult,
@@ -97,6 +101,10 @@ export interface KnowledgeRelationshipWithMeta {
   sourceDocumentFilename: string | null;
   targetDocumentFilename: string | null;
   targetEvidenceQuote: string | null;
+  analysisGeneration?: number | null;
+  sourceSection?: string | null;
+  targetSection?: string | null;
+  isHistoricalContext?: boolean;
 }
 
 export interface KnowledgeSyncStats {
@@ -651,6 +659,22 @@ export class DrizzleKnowledgeRepository {
         }
       }
 
+      // Transition any remaining unchanged v1 claims on the superseded document version to historical
+      await tx
+        .update(claims)
+        .set({
+          temporalStatus: "historical",
+          validUntil: now,
+          isActive: false,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(claims.documentId, input.previousDocumentId),
+            eq(claims.temporalStatus, "current"),
+          ),
+        );
+
       // 3. Active cross-document contradictions (always start in `proposed` status)
       for (const contra of input.contradictions) {
         const evSnap = contra.sourceEvidence[0] ?? contra.targetEvidence[0];
@@ -704,7 +728,10 @@ export class DrizzleKnowledgeRepository {
     organizationId?: string;
     supersededClaimIds?: Set<string>;
   }): Promise<{ detected: number; inserted: number }> {
-    const orgId = input?.organizationId ?? "default";
+    const orgId = input?.organizationId ?? getActiveTenantOrganizationId();
+    if (!orgId) {
+      throw new Error("organizationId is required for detectAndPersistOrganizationContradictions");
+    }
     const docRows = await this.db
       .select()
       .from(documents)
@@ -779,7 +806,10 @@ export class DrizzleKnowledgeRepository {
     embeddingService?: KnowledgeEmbeddingService,
   ): Promise<KnowledgeSearchResult> {
     const mode = filter.mode ?? "hybrid";
-    const orgId = filter.organizationId ?? "default";
+    const orgId = filter.organizationId ?? getActiveTenantOrganizationId();
+    if (!orgId) {
+      throw new Error("organizationId is required for searchKnowledge");
+    }
     const limit = Math.max(1, Math.min(100, filter.limit ?? 20));
     const offset = Math.max(0, filter.offset ?? 0);
     const trimmedQuery = filter.query?.trim() ?? "";
@@ -1005,7 +1035,10 @@ export class DrizzleKnowledgeRepository {
     limit?: number;
     offset?: number;
   }): Promise<{ items: KnowledgeEntityWithStats[]; total: number }> {
-    const orgId = filter?.organizationId ?? "default";
+    const orgId = filter?.organizationId ?? getActiveTenantOrganizationId();
+    if (!orgId) {
+      throw new Error("organizationId is required for listEntities");
+    }
     const limit = Math.max(1, Math.min(100, filter?.limit ?? 50));
     const offset = Math.max(0, filter?.offset ?? 0);
     const conditions = [eq(knowledgeEntities.organizationId, orgId)];
@@ -1120,10 +1153,14 @@ export class DrizzleKnowledgeRepository {
     documentId?: string;
     claimId?: string;
     entityId?: string;
+    analysisId?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: KnowledgeRelationshipWithMeta[]; total: number }> {
-    const orgId = filter?.organizationId ?? "default";
+    const orgId = filter?.organizationId ?? getActiveTenantOrganizationId();
+    if (!orgId) {
+      throw new Error("organizationId is required for listRelationships");
+    }
     const limit = Math.max(1, Math.min(200, filter?.limit ?? 50));
     const offset = Math.max(0, filter?.offset ?? 0);
 
@@ -1133,6 +1170,9 @@ export class DrizzleKnowledgeRepository {
     }
     if (filter?.status) {
       conditions.push(eq(knowledgeRelationships.status, filter.status));
+    }
+    if (filter?.analysisId) {
+      conditions.push(eq(knowledgeRelationships.changeAnalysisId, filter.analysisId));
     }
     if (filter?.documentId) {
       const docMatch = or(
@@ -1215,6 +1255,7 @@ export class DrizzleKnowledgeRepository {
     const claimIds = new Set<string>();
     const docIds = new Set<string>();
     const evIds = new Set<string>();
+    const analysisIds = new Set<string>();
 
     for (const r of relRows) {
       if (r.sourceEntityId) entityIds.add(r.sourceEntityId);
@@ -1224,9 +1265,10 @@ export class DrizzleKnowledgeRepository {
       if (r.sourceDocumentId) docIds.add(r.sourceDocumentId);
       if (r.targetDocumentId) docIds.add(r.targetDocumentId);
       if (r.evidenceId) evIds.add(r.evidenceId);
+      if (r.changeAnalysisId) analysisIds.add(r.changeAnalysisId);
     }
 
-    const [entRows, clmRows, docRows, evRows] = await Promise.all([
+    const [entRows, clmRows, claimEvRows, docRows, evRows, analysisRows] = await Promise.all([
       entityIds.size > 0
         ? this.db
             .select()
@@ -1235,9 +1277,21 @@ export class DrizzleKnowledgeRepository {
         : [],
       claimIds.size > 0
         ? this.db
-            .select({ id: claims.id, claimStatement: claims.claimStatement })
+            .select()
             .from(claims)
             .where(inArray(claims.id, [...claimIds]))
+        : [],
+      claimIds.size > 0
+        ? this.db
+            .select({
+              evidence: claimEvidence,
+              sectionHeading: documentSections.heading,
+              sectionPath: documentSections.sectionPath,
+              sectionPageNo: documentSections.pageNo,
+            })
+            .from(claimEvidence)
+            .leftJoin(documentSections, eq(claimEvidence.sectionId, documentSections.id))
+            .where(inArray(claimEvidence.claimId, [...claimIds]))
         : [],
       docIds.size > 0
         ? this.db
@@ -1251,27 +1305,80 @@ export class DrizzleKnowledgeRepository {
             .from(claimEvidence)
             .where(inArray(claimEvidence.id, [...evIds]))
         : [],
+      analysisIds.size > 0
+        ? this.db
+            .select({
+              id: changeAnalyses.id,
+              analysisGeneration: changeAnalyses.analysisGeneration,
+            })
+            .from(changeAnalyses)
+            .where(inArray(changeAnalyses.id, [...analysisIds]))
+        : [],
     ]);
 
     const entMap = new Map(entRows.map((e) => [e.id, e]));
-    const clmMap = new Map(clmRows.map((c) => [c.id, c.claimStatement]));
     const docMap = new Map(docRows.map((d) => [d.id, d.filename]));
+    const analysisGenMap = new Map(analysisRows.map((a) => [a.id, a.analysisGeneration]));
+    const evByClaimId = new Map<string, ClaimDetailRecord["evidence"]>();
+    for (const row of claimEvRows) {
+      const list = evByClaimId.get(row.evidence.claimId) ?? [];
+      list.push(row);
+      evByClaimId.set(row.evidence.claimId, list);
+    }
+
+    const clmRowMap = new Map(clmRows.map((c) => [c.id, c]));
+    const clmMap = new Map(clmRows.map((c) => [c.id, c.claimStatement]));
+    const clmNonOperationalMap = new Map<string, boolean>();
+    for (const c of clmRows) {
+      const detail: ClaimDetailRecord = {
+        claim: c,
+        documentFilename: docMap.get(c.documentId) ?? "document",
+        evidence: evByClaimId.get(c.id) ?? [],
+        decisions: [],
+      };
+      clmNonOperationalMap.set(c.id, classifyClaimContext(detail).kind !== "operational");
+    }
+
     const evMap = new Map(evRows.map((e) => [e.id, e.verbatimQuote]));
 
-    return relRows.map((rel) => ({
-      relationship: rel,
-      sourceEntity: rel.sourceEntityId ? (entMap.get(rel.sourceEntityId) ?? null) : null,
-      targetEntity: rel.targetEntityId ? (entMap.get(rel.targetEntityId) ?? null) : null,
-      sourceClaimStatement: rel.sourceClaimId ? (clmMap.get(rel.sourceClaimId) ?? null) : null,
-      targetClaimStatement: rel.targetClaimId ? (clmMap.get(rel.targetClaimId) ?? null) : null,
-      sourceDocumentFilename: rel.sourceDocumentId
-        ? (docMap.get(rel.sourceDocumentId) ?? null)
-        : null,
-      targetDocumentFilename: rel.targetDocumentId
-        ? (docMap.get(rel.targetDocumentId) ?? null)
-        : null,
-      targetEvidenceQuote: rel.evidenceId ? (evMap.get(rel.evidenceId) ?? null) : null,
-    }));
+    return relRows.map((rel) => {
+      const srcClaim = rel.sourceClaimId ? clmRowMap.get(rel.sourceClaimId) : undefined;
+      const tgtClaim = rel.targetClaimId ? clmRowMap.get(rel.targetClaimId) : undefined;
+      const srcNonOp = rel.sourceClaimId
+        ? (clmNonOperationalMap.get(rel.sourceClaimId) ?? false)
+        : false;
+      const tgtNonOp = rel.targetClaimId
+        ? (clmNonOperationalMap.get(rel.targetClaimId) ?? false)
+        : false;
+      return {
+        relationship: rel,
+        sourceEntity: rel.sourceEntityId ? (entMap.get(rel.sourceEntityId) ?? null) : null,
+        targetEntity: rel.targetEntityId ? (entMap.get(rel.targetEntityId) ?? null) : null,
+        sourceClaimStatement: rel.sourceClaimId ? (clmMap.get(rel.sourceClaimId) ?? null) : null,
+        targetClaimStatement: rel.targetClaimId ? (clmMap.get(rel.targetClaimId) ?? null) : null,
+        sourceDocumentFilename: rel.sourceDocumentId
+          ? (docMap.get(rel.sourceDocumentId) ?? null)
+          : null,
+        targetDocumentFilename: rel.targetDocumentId
+          ? (docMap.get(rel.targetDocumentId) ?? null)
+          : null,
+        targetEvidenceQuote: rel.evidenceId ? (evMap.get(rel.evidenceId) ?? null) : null,
+        analysisGeneration: rel.changeAnalysisId
+          ? (analysisGenMap.get(rel.changeAnalysisId) ?? null)
+          : null,
+        sourceSection:
+          srcClaim?.sourceSection ??
+          (rel.sourceClaimId
+            ? (evByClaimId.get(rel.sourceClaimId)?.[0]?.sectionHeading ?? null)
+            : null),
+        targetSection:
+          tgtClaim?.sourceSection ??
+          (rel.targetClaimId
+            ? (evByClaimId.get(rel.targetClaimId)?.[0]?.sectionHeading ?? null)
+            : null),
+        isHistoricalContext: srcNonOp || tgtNonOp,
+      };
+    });
   }
 
   /**
